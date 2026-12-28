@@ -524,29 +524,42 @@ class UWorldBrowserDock(QDockWidget):
 
     def _apply_profile_settings(self) -> None:
         cfg = self._get_config()
-        self.set_zoom(float(cfg.get("browser_zoom", 0.75)), persist=False)
+        desired_zoom = _clamp_zoom(float(cfg.get("browser_zoom", 0.75)))
+        if self._is_full_mode:
+            self._pre_full_zoom = desired_zoom
+        else:
+            self.set_zoom(desired_zoom, persist=False)
 
         if self._profile is None:
             return
         compat_enabled = bool(cfg.get("use_compatible_user_agent", True))
-        if compat_enabled:
-            custom_ua = str(cfg.get("custom_user_agent", "")).strip()
-            ua = custom_ua or default_browser_user_agent()
-            self._profile.setHttpUserAgent(ua)
-            self._install_profile_script(
-                COMPAT_SCRIPT_NAME, build_compat_script(ua), document_creation=True
-            )
-        else:
-            self._profile.setHttpUserAgent("")
-            self._remove_profile_script(COMPAT_SCRIPT_NAME)
+        target_ua = (
+            (str(cfg.get("custom_user_agent", "")).strip() or default_browser_user_agent())
+            if compat_enabled
+            else ""
+        )
+        # Skip mutating profile UA/scripts when unchanged to avoid QtWebEngine compositor flicker.
+        prev_ua = getattr(self, "_applied_ua", None)
+        if prev_ua != target_ua:
+            self._applied_ua = target_ua
+            self._profile.setHttpUserAgent(target_ua)
+            if compat_enabled:
+                self._install_profile_script(
+                    COMPAT_SCRIPT_NAME, build_compat_script(target_ua), document_creation=True
+                )
+            else:
+                self._remove_profile_script(COMPAT_SCRIPT_NAME)
 
         auto_collapse = bool(cfg.get("auto_collapse_uworld_sidebars", True))
         hide_figures = bool(cfg.get("auto_hide_figures_panel", True))
-        self._install_profile_script(
-            AUTO_COLLAPSE_SCRIPT_NAME,
-            build_auto_collapse_script(enabled=auto_collapse, hide_figures=hide_figures),
-            document_creation=False,
-        )
+        collapse_key = (auto_collapse, hide_figures)
+        if getattr(self, "_applied_collapse_key", None) != collapse_key:
+            self._applied_collapse_key = collapse_key
+            self._install_profile_script(
+                AUTO_COLLAPSE_SCRIPT_NAME,
+                build_auto_collapse_script(enabled=auto_collapse, hide_figures=hide_figures),
+                document_creation=False,
+            )
 
         settings = self._profile.settings()
         for attr in (

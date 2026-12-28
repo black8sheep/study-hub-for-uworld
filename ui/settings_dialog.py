@@ -13,7 +13,6 @@ from aqt.qt import (
     QFormLayout,
     QFrame,
     QHBoxLayout,
-    QIcon,
     QLabel,
     QLineEdit,
     QPixmap,
@@ -29,7 +28,7 @@ from aqt.utils import openLink, showInfo, showWarning
 
 BUY_ME_A_COFFEE_URL = "https://buymeacoffee.com/sleepblacksheep"
 ASSETS_DIR = Path(__file__).resolve().parent.parent / "assets"
-ICON_PATH = ASSETS_DIR / "black_sheep.png"
+ICON_PATH = ASSETS_DIR / "addon_logo.png"
 WEB_GAMES: tuple[tuple[str, str, str, str], ...] = (
     (
         "Black Sheep",
@@ -122,10 +121,10 @@ class SettingsDialog(QDialog):
             if not pix.isNull():
                 try:
                     aspect = Qt.AspectRatioMode.KeepAspectRatio
-                    smooth = Qt.TransformationMode.FastTransformation
+                    smooth = Qt.TransformationMode.SmoothTransformation
                 except AttributeError:
                     aspect = Qt.KeepAspectRatio  # type: ignore[attr-defined]
-                    smooth = Qt.FastTransformation  # type: ignore[attr-defined]
+                    smooth = Qt.SmoothTransformation  # type: ignore[attr-defined]
                 icon_lbl.setPixmap(pix.scaled(42, 42, aspect, smooth))
                 icon_lbl.setFixedSize(44, 44)
                 header_row.addWidget(icon_lbl)
@@ -145,16 +144,14 @@ class SettingsDialog(QDialog):
         title_col.addWidget(header_sub)
         header_row.addLayout(title_col, stretch=1)
 
-        coffee_btn = QPushButton("Buy Me a Coffee", self)
+        coffee_btn = QPushButton("☕ Buy Me a Coffee", self)
         coffee_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         coffee_btn.setToolTip("Support Study Hub by buying a coffee (opens browser)")
         coffee_btn.setStyleSheet(
             "QPushButton { background: #ffdd00; color: #111827; border: 1px solid #eab308; "
-            "border-radius: 999px; padding: 6px 12px; font-size: 11.5px; font-weight: 700; } "
+            "border-radius: 999px; padding: 6px 13px; font-size: 11.5px; font-weight: 700; } "
             "QPushButton:hover { background: #fde047; }"
         )
-        if ICON_PATH.exists():
-            coffee_btn.setIcon(QIcon(str(ICON_PATH)))
         coffee_btn.clicked.connect(lambda: openLink(BUY_ME_A_COFFEE_URL))
         header_row.addWidget(coffee_btn)
 

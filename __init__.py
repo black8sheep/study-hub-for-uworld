@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from aqt import dialogs, gui_hooks, mw
-from aqt.qt import QAction, QIcon, QKeySequence, QShortcut, Qt
+from aqt.qt import QAction, QKeySequence, QShortcut, Qt
 from aqt.utils import openLink
 
 from .core.qid_parser import extract_uworld_qids
@@ -17,7 +17,6 @@ from .ui.sidebar import UWorldBrowserDock
 
 ADDON_DIR = Path(__file__).resolve().parent
 BROWSER_PROFILE_DIR = ADDON_DIR / "user_files" / "browser_profile"
-SHEEP_ICON_PATH = ADDON_DIR / "assets" / "black_sheep.png"
 BUY_ME_A_COFFEE_URL = "https://buymeacoffee.com/sleepblacksheep"
 
 _tracker = MissedSessionTracker()
@@ -254,12 +253,20 @@ def _on_webview_context_menu(webview: Any, menu: Any) -> None:
 
 
 def _open_settings() -> None:
+    parent_win = (
+        _browser_dock
+        if (_browser_dock is not None and _browser_dock.isVisible() and _browser_dock.isFloating())
+        else mw
+    )
     dialog = SettingsDialog(
-        parent=mw,
+        parent=parent_win,
         config=_get_config(),
         on_save=_save_config,
     )
     dialog.exec()
+    if _browser_dock is not None and _browser_dock.isVisible() and _browser_dock.isFloating():
+        _browser_dock.raise_()
+        _browser_dock.activateWindow()
 
 
 def _register_menu_and_shortcuts() -> None:
@@ -275,11 +282,7 @@ def _register_menu_and_shortcuts() -> None:
     menu.addAction(settings_action)
 
     menu.addSeparator()
-    coffee_action = QAction("Buy Me a Coffee…", mw)
-    if SHEEP_ICON_PATH.exists():
-        coffee_action.setIcon(QIcon(str(SHEEP_ICON_PATH)))
-        if hasattr(coffee_action, "setIconVisibleInMenu"):
-            coffee_action.setIconVisibleInMenu(True)
+    coffee_action = QAction("☕  Buy Me a Coffee…", mw)
     coffee_action.setToolTip("Support the developer (opens buymeacoffee.com/sleepblacksheep)")
     coffee_action.triggered.connect(lambda: openLink(BUY_ME_A_COFFEE_URL))
     menu.addAction(coffee_action)
