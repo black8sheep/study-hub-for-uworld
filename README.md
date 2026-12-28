@@ -45,7 +45,7 @@
 python3 -m unittest discover -s tests -t . -v
 ```
 
-## More Free Study Games by black8sheep
+## Free Study Games by black8sheep
 
 - [Black Sheep](https://sleepblacksheep.org/) — Daily psychiatry & neurology trivia
 - [Constellation](https://medconstellation.org/) — Daily medical syndrome trivia

@@ -402,7 +402,7 @@ class SettingsDialog(QDialog):
         # Card 5: Tasteful study-break game tiles (only visible inside Settings — zero study interruption)
         games_card, games_layout = _make_card(
             body,
-            "More Free Study Games by black8sheep",
+            "Free Study Games by black8sheep",
             "Optional quick study breaks — opens in your browser.",
         )
         games_row = QHBoxLayout()
