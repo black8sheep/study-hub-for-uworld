@@ -403,10 +403,10 @@ class UWorldBrowserDock(QDockWidget):
             for tip, url, icon_path in present_games:
                 gbtn = QToolButton(footer)
                 gbtn.setIcon(QIcon(str(icon_path)))
-                gbtn.setIconSize(QSize(16, 16))
+                gbtn.setIconSize(QSize(18, 18))
                 gbtn.setToolTip(tip)
-                gbtn.setProperty("class", "uwlib_icon_btn")
-                gbtn.setFixedSize(22, 20)
+                gbtn.setProperty("class", "uwlib_game_btn")
+                gbtn.setFixedSize(24, 24)
                 gbtn.setCursor(Qt.CursorShape.PointingHandCursor)
                 gbtn.clicked.connect(lambda _checked=False, target=url: openLink(target))
                 footer_row.addWidget(gbtn)

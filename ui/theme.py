@@ -123,6 +123,16 @@ def build_sidebar_qss(t: PaletteTokens) -> str:
       color: {t.border_strong};
     }}
 
+    QToolButton.uwlib_game_btn {{
+      background: transparent;
+      border: none;
+      border-radius: 6px;
+      padding: 2px;
+    }}
+    QToolButton.uwlib_game_btn:hover {{
+      background: {t.hover_bg};
+    }}
+
     QToolButton.uwlib_close_btn {{
       background: transparent;
       border: none;
