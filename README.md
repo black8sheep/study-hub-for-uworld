@@ -2,6 +2,12 @@
 
 > **Disclaimer:** This is an independent, unofficial community add-on for Anki. It is **not affiliated with, endorsed by, or sponsored by UWorld or Ankitects Pty Ltd**. You must hold your own active, paid UWorld subscription to sign in. This add-on **does not include, redistribute, copy, screenshot, or save copyrighted UWorld images or content**.
 
+## Preview
+
+![Docked side-by-side layout](docs/screenshots/screenshot_1_docked.png)
+![Deck Overview launch button](docs/screenshots/screenshot_2_overview.png)
+![Settings and study break games](docs/screenshots/screenshot_3_settings.png)
+
 ## Features
 
 - **Single-Window Docked Study Pane (`50% | 65% | Full`)**
