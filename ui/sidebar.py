@@ -391,9 +391,21 @@ class UWorldBrowserDock(QDockWidget):
         # Subtle, non-intrusive study-break game icon links tucked in the bottom-right footer
         assets_dir = Path(__file__).resolve().parent.parent / "assets"
         break_games = (
-            ("Black Sheep — Daily neuropsychiatry trivia", "https://sleepblacksheep.org/", "black_sheep.png"),
-            ("Constellation — Daily medical syndrome trivia", "https://medconstellation.org/", "constellation.png"),
-            ("Gram Slam — First-person antibiotic game", "https://gramslam.org/", "gramslam.png"),
+            (
+                "Black Sheep — Daily neuropsychiatry trivia",
+                "https://sleepblacksheep.org/?utm_source=anki_addon&utm_medium=footer&utm_campaign=study_hub",
+                "black_sheep.png",
+            ),
+            (
+                "Constellation — Daily medical syndrome trivia",
+                "https://medconstellation.org/?utm_source=anki_addon&utm_medium=footer&utm_campaign=study_hub",
+                "constellation.png",
+            ),
+            (
+                "Gram Slam — First-person antibiotic game",
+                "https://gramslam.org/?utm_source=anki_addon&utm_medium=footer&utm_campaign=study_hub",
+                "gramslam.png",
+            ),
         )
         present_games = [(tip, url, assets_dir / fname) for tip, url, fname in break_games if (assets_dir / fname).exists()]
         if present_games:

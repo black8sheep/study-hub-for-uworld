@@ -31,9 +31,24 @@ BUY_ME_A_COFFEE_URL = "https://buymeacoffee.com/sleepblacksheep"
 ASSETS_DIR = Path(__file__).resolve().parent.parent / "assets"
 ICON_PATH = ASSETS_DIR / "black_sheep.png"
 WEB_GAMES: tuple[tuple[str, str, str, str], ...] = (
-    ("Black Sheep", "Neuropsych trivia", "https://sleepblacksheep.org/", "black_sheep.png"),
-    ("Constellation", "Syndrome trivia", "https://medconstellation.org/", "constellation.png"),
-    ("Gram Slam", "Antibiotic game", "https://gramslam.org/", "gramslam.png"),
+    (
+        "Black Sheep",
+        "Neuropsych trivia",
+        "https://sleepblacksheep.org/?utm_source=anki_addon&utm_medium=settings&utm_campaign=study_hub",
+        "black_sheep.png",
+    ),
+    (
+        "Constellation",
+        "Syndrome trivia",
+        "https://medconstellation.org/?utm_source=anki_addon&utm_medium=settings&utm_campaign=study_hub",
+        "constellation.png",
+    ),
+    (
+        "Gram Slam",
+        "Antibiotic game",
+        "https://gramslam.org/?utm_source=anki_addon&utm_medium=settings&utm_campaign=study_hub",
+        "gramslam.png",
+    ),
 )
 
 from ..core.credential_store import (

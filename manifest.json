@@ -2,7 +2,7 @@
   "name": "Study Hub for UWorld (Unofficial)",
   "package": "study_hub_uworld_public",
   "author": "black8sheep",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "min_point_version": 50,
   "conflicts": []
 }
