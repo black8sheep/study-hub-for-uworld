@@ -39,13 +39,14 @@
   - Convert finished UWorld blocks into a **Filtered Deck** or schedule matching AnKing cards **due today (or any day offset)** with automatic unsuspending — right inside UHub (`Find Cards ▾ → Convert Set to Study Deck…`) or from Chrome via **UHub Bridge**.
   - Optional encrypted login autofill via your OS keychain (**macOS Keychain** / Linux Secret Service / `keyring`) — passwords are never stored in `config.json`.
 
-## Optional Companion Chrome Extension (`UHub Bridge`)
+## Three Free Ways to Convert Finished Blocks → Anki Decks
 
-If you complete UWorld blocks in regular Google Chrome instead of inside Anki:
-
-1. Download and unzip `study_hub_chrome_extension.zip` from [GitHub Releases](https://github.com/black8sheep/study-hub-for-uworld/releases/latest) (or use the `chrome_extension/` folder in this repo).
-2. Open `chrome://extensions`, toggle **Developer mode**, click **Load unpacked**, and pick the unzipped folder.
-3. With Anki open, open a finished UWorld **Test Results** page (or active test tab) in Chrome, click **UHub Bridge**, choose **All** or **Incorrect**, and click **Send to Anki**.
+1. **Inside UHub (no extension needed):** Open any finished UWorld **Test Results** page inside UHub and click **Find Cards ▾ → Convert Set to Study Deck…** (auto-detects all QIDs and separates **All** vs **Incorrect**).
+2. **From any browser (Chrome / Safari / Arc / Firefox — no extension needed):** On UWorld's **Test Results** page, click **Question List**, copy the comma-separated QIDs, and open **Anki → `Tools → UHub → Convert UWorld Set to Deck…`** (auto-reads your clipboard).
+3. **1-click Chrome extension (`UHub Bridge` — free, no Chrome Web Store needed):**
+   1. Download and unzip `study_hub_chrome_extension.zip` from [GitHub Releases](https://github.com/black8sheep/study-hub-for-uworld/releases/latest) (or use the `chrome_extension/` folder in this repo).
+   2. Open `chrome://extensions`, toggle **Developer mode**, click **Load unpacked**, and pick the unzipped folder.
+   3. With Anki open, open a finished UWorld **Test Results** page (or active test tab) in Chrome, click **UHub Bridge**, choose **All** or **Incorrect**, and click **Send to Anki**.
 
 *(Reads only numeric Question IDs, optional correct/incorrect boolean, and test ID/name — connects strictly over local `127.0.0.1`.)*
 
