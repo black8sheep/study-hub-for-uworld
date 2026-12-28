@@ -1,8 +1,8 @@
-# Terms of Use & Privacy Notice — Study Hub for UWorld (Unofficial)
+# Terms of Use & Privacy Notice — UHub — Study Hub for UWorld (Unofficial)
 
 *Last updated: December 28, 2026*
 
-By installing or using **Study Hub for UWorld (Unofficial)**, you agree to the following:
+By installing or using **UHub — Study Hub for UWorld (Unofficial)**, you agree to the following:
 
 1. **Unofficial & Independent**
    This is an independent, community-made Anki add-on. It is not affiliated with, endorsed by, or sponsored by UWorld or Ankitects Pty Ltd.

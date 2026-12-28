@@ -587,6 +587,127 @@ def build_test_qid_detect_script() -> str:
 """
 
 
+def build_completed_set_detect_script() -> str:
+    """Read-only snippet that extracts ONLY numeric Question IDs from a finished UWorld set page.
+
+    Never reads question stems, answer choices, explanations, or images.
+    Returns `{ onResultsPage, onTestPage, testId, qids, incorrectQids, step }`.
+    """
+    return r"""
+(() => {
+  const path = (location.pathname || "").toLowerCase();
+  const href = (location.href || "").toLowerCase();
+  const onTestPage = /\/testinterface(\/|$|\?)/.test(path) || href.includes("/testinterface/");
+  const onResultsPage =
+    !onTestPage &&
+    /(testresults|testanalysis|testreview|reviewtest|previoustests|\/results(\/|$|\?)|\/analysis(\/|$|\?)|\/performance(\/|$|\?))/.test(
+      path + " " + href
+    );
+
+  // Extract optional numeric test/block ID from URL (e.g. /testresults/12345678).
+  const idMatch = href.match(/(?:testresults|testinterface|testanalysis|testreview|results)\/(\d{4,12})/);
+  const testId = idMatch ? idMatch[1] : "";
+
+  const headerText = (document.body ? (document.body.innerText || "").slice(0, 800) : "");
+  const stepMatch = headerText.match(/\bstep\s*([123])\b/i) || href.match(/\bstep\s*([123])\b/i);
+  const step = stepMatch ? "step" + stepMatch[1] : "";
+
+  const qids = [];
+  const seen = new Set();
+  const incorrectQids = [];
+  const seenIncorrect = new Set();
+
+  function addQid(raw, isIncorrect) {
+    const m = String(raw || "").match(/\b(\d{3,7})\b/);
+    if (!m) return;
+    const q = m[1];
+    if (!seen.has(q)) {
+      seen.add(q);
+      qids.push(q);
+    }
+    if (isIncorrect && !seenIncorrect.has(q)) {
+      seenIncorrect.add(q);
+      incorrectQids.push(q);
+    }
+  }
+
+  function rowIsIncorrect(rowEl) {
+    const txt = (rowEl.innerText || rowEl.textContent || "").toLowerCase();
+    if (/\b(incorrect|wrong)\b/.test(txt)) return true;
+    if (rowEl.querySelector('[class*="incorrect" i], [class*="wrong" i], [aria-label*="incorrect" i], [title*="incorrect" i], .fa-times, .fa-xmark, .fa-close')) {
+      return true;
+    }
+    return false;
+  }
+
+  // 1. Explicit data attributes / QID-specific cells.
+  const qidNodes = document.querySelectorAll(
+    '[data-qid], [data-question-id], [automationid*="qid" i], [automationid*="questionid" i], [class*="qid" i], [class*="question-id" i], [class*="questionid" i]'
+  );
+  for (const el of qidNodes) {
+    const attr = el.getAttribute("data-qid") || el.getAttribute("data-question-id") || "";
+    const raw = attr || (el.textContent || "");
+    const row = el.closest("tr, mat-row, [role='row']");
+    const bad = row ? rowIsIncorrect(row) : false;
+    const m = String(raw).trim().match(/^(?:q(?:uestion)?\s*id\s*[:#]?\s*)?(\d{3,7})$/i);
+    if (m) addQid(m[1], bad);
+  }
+
+  // 2. Structured table/grid columns labeled "QId" / "Question ID" / "Question #".
+  const tables = document.querySelectorAll('table, mat-table, [role="table"], [role="grid"]');
+  for (const tbl of tables) {
+    const headerCells = Array.from(tbl.querySelectorAll('thead th, thead td, mat-header-cell, [role="columnheader"]'));
+    let qidCol = -1;
+    headerCells.forEach((cell, idx) => {
+      const label = (cell.textContent || "").replace(/\s+/g, " ").trim().toLowerCase();
+      if (/^(q(?:uestion)?\s*id|qid)$/.test(label)) qidCol = idx;
+    });
+    if (qidCol < 0) continue;
+    const rows = Array.from(tbl.querySelectorAll('tbody tr, mat-row, [role="row"]'));
+    for (const row of rows) {
+      const cells = Array.from(row.querySelectorAll('td, mat-cell, [role="cell"]'));
+      if (cells.length <= qidCol) continue;
+      const cellTxt = (cells[qidCol].textContent || "").trim();
+      if (/^\d{3,7}$/.test(cellTxt)) {
+        addQid(cellTxt, rowIsIncorrect(row));
+      }
+    }
+  }
+
+  // 3. Fallback: explicit "Question Id: 15864" / "QID: 15864" patterns on results rows or page.
+  if (onResultsPage && qids.length === 0) {
+    const rows = Array.from(document.querySelectorAll('tr, mat-row, [role="row"], li, .question-row, .result-row')).slice(0, 200);
+    for (const row of rows) {
+      const txt = row.innerText || row.textContent || "";
+      const matches = txt.match(/(?:question\s*id|qid)\s*[:#]?\s*(\d{3,7})/ig) || [];
+      if (matches.length > 0) {
+        const bad = rowIsIncorrect(row);
+        for (const hit of matches) addQid(hit, bad);
+      }
+    }
+  }
+
+  // Also grab a single explicit QID if inside the live test interface header.
+  if (onTestPage && qids.length === 0) {
+    const head = document.body ? (document.body.innerText || "").slice(0, 2500) : "";
+    const m = head.match(/question\s*id\s*[:#]?\s*(\d{3,7})/i) || head.match(/\bqid\s*[:#]?\s*(\d{3,7})/i);
+    if (m) addQid(m[1], false);
+  }
+
+  return {
+    onResultsPage,
+    onTestPage,
+    testId,
+    step,
+    qids,
+    incorrectQids,
+    qidCount: qids.length,
+    incorrectCount: incorrectQids.length,
+  };
+})();
+"""
+
+
 
 
 def build_login_autofill_script(username: str, password: str) -> str:

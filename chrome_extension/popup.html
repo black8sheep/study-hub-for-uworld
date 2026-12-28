@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>UHub — Anki Bridge</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <div class="shell">
+    <header class="header">
+      <img src="icons/icon48.png" alt="UHub" class="logo" />
+      <div class="title-col">
+        <h1>UHub Bridge</h1>
+        <div id="connStatus" class="status-pill offline">
+          <span class="dot"></span><span id="connText">Checking Anki…</span>
+        </div>
+      </div>
+      <button id="scanBtn" class="ghost-btn" title="Re-scan active UWorld tab">↻</button>
+    </header>
+
+    <section class="card">
+      <div class="row-between">
+        <span class="section-title">Detected UWorld Set</span>
+        <button id="clearBtn" class="link-btn">Clear</button>
+      </div>
+      <div id="qidSummary" class="summary">Open a finished UWorld block or test tab to capture Question IDs.</div>
+      <div id="filterToggle" class="seg hidden">
+        <button id="allQidsBtn" class="seg-btn active" type="button">All (0)</button>
+        <button id="incQidsBtn" class="seg-btn" type="button">Incorrect (0)</button>
+      </div>
+      <textarea id="qidsInput" rows="2" placeholder="Or paste Question IDs (e.g. 15864, 3910)"></textarea>
+    </section>
+
+    <section class="card">
+      <label class="field">
+        <span>Deck / Set name</span>
+        <input id="setName" type="text" placeholder="e.g. Block 12 - Cards" />
+      </label>
+
+      <div class="grid-2">
+        <label class="field">
+          <span>Action</span>
+          <select id="actionSelect">
+            <option value="open_dialog">Open in Anki Dialog</option>
+            <option value="review_now">Convert Immediately</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>Exam filter</span>
+          <select id="stepSelect">
+            <option value="all">All Steps</option>
+            <option value="step1">Step 1</option>
+            <option value="step2">Step 2 CK</option>
+            <option value="step3">Step 3</option>
+          </select>
+        </label>
+      </div>
+
+      <div id="directOpts" class="hidden">
+        <div class="grid-2">
+          <label class="field">
+            <span>Schedule mode</span>
+            <select id="modeSelect">
+              <option value="filtered_deck">Filtered Deck</option>
+              <option value="set_due_date">Set Due Date</option>
+            </select>
+          </label>
+          <label class="field" id="dueWrap">
+            <span>Due in (days)</span>
+            <input id="dueDays" type="number" min="0" max="365" value="0" />
+          </label>
+        </div>
+        <label class="checkbox">
+          <input id="unsuspendChk" type="checkbox" checked />
+          <span>Unsuspend matching cards automatically</span>
+        </label>
+      </div>
+
+      <div id="matchPreview" class="preview">Waiting for Question IDs…</div>
+    </section>
+
+    <button id="sendBtn" class="primary-btn" disabled>Send to Anki</button>
+    <div id="feedback" class="feedback hidden"></div>
+
+    <details class="conn-details">
+      <summary>Connection Settings</summary>
+      <div class="grid-2" style="margin-top:8px;">
+        <label class="field">
+          <span>Port</span>
+          <input id="portInput" type="number" min="1024" max="65535" value="47683" />
+        </label>
+        <label class="field">
+          <span>Token (optional)</span>
+          <input id="tokenInput" type="password" placeholder="Blank = none" />
+        </label>
+      </div>
+    </details>
+  </div>
+  <script src="popup.js"></script>
+</body>
+</html>

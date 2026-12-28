@@ -1,13 +1,13 @@
-![Study Hub for UWorld (Unofficial)](docs/screenshots/header_banner.png)
+![UHub — Study Hub for UWorld (Unofficial)](docs/screenshots/header_banner.png)
 
-# Study Hub for UWorld (Unofficial) — Public Edition
+# UHub — Study Hub for UWorld (Unofficial) — Public Edition
 
 > **Disclaimer:** This is an independent, unofficial community add-on for Anki. It is **not affiliated with, endorsed by, or sponsored by UWorld or Ankitects Pty Ltd**. You must hold your own active, paid UWorld subscription to sign in. This add-on **does not include, redistribute, copy, screenshot, or save copyrighted UWorld images or content**.
 
 ## Preview & Quick Guide
 
-### Step 1 — Open Study Hub from Anki
-![Step 1: Open Study Hub from Anki](docs/screenshots/screenshot_1_overview.png)
+### Step 1 — Open UHub from Anki
+![Step 1: Open UHub from Anki](docs/screenshots/screenshot_1_overview.png)
 
 ### Step 2 — Study Side-by-Side (or Full Screen)
 ![Step 2: Study Side-by-Side](docs/screenshots/screenshot_2_docked.png)
@@ -43,7 +43,7 @@
 
 ## Keyboard Shortcuts
 
-- `Ctrl+Shift+U` — Show / hide the Study Hub pane
+- `Ctrl+Shift+U` — Show / hide the UHub pane
 - `Ctrl+Alt+U` — Search selected card text
 
 ## Running Unit Tests

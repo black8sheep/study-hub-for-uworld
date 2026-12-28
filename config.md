@@ -1,4 +1,4 @@
-# Study Hub for UWorld (Unofficial) — Configuration
+# UHub — Study Hub for UWorld (Unofficial) — Configuration
 
 > Independent, unofficial community add-on. Not affiliated with, endorsed by, or sponsored by UWorld or Ankitects Pty Ltd. Does not include, copy, scrape, or save copyrighted UWorld images or content.
 

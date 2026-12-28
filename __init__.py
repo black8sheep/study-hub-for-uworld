@@ -1,4 +1,4 @@
-"""Anki add-on entry point for Study Hub for UWorld (Unofficial)."""
+"""Anki add-on entry point for UHub — Study Hub for UWorld (Unofficial)."""
 
 from __future__ import annotations
 
@@ -6,23 +6,37 @@ from pathlib import Path
 from typing import Any
 
 from aqt import dialogs, gui_hooks, mw
-from aqt.qt import QAction, QKeySequence, QShortcut, Qt
-from aqt.utils import openLink
+from aqt.qt import QAction, QApplication, QKeySequence, QShortcut, Qt
+from aqt.utils import openLink, tooltip
 
-from .core.qid_parser import extract_uworld_qids
+from .core.chrome_bridge import ChromeBridgeServer, DEFAULT_BRIDGE_PORT
+from .core.qid_parser import extract_uworld_qids, parse_qid_input
 from .core.session_tracker import MissedSessionTracker
+from .core.set_scheduler import (
+    CardBreakdown,
+    MODE_FILTERED_DECK,
+    SCOPE_ALL,
+    SetConversionOptions,
+    SetConversionResult,
+    apply_set_conversion,
+    inspect_matching_cards,
+)
 from .core.uworld_scripts import build_card_selection_script
+from .ui.convert_set_dialog import ConvertSetDialog
 from .ui.settings_dialog import SettingsDialog
 from .ui.sidebar import UWorldBrowserDock
 
 ADDON_DIR = Path(__file__).resolve().parent
 BROWSER_PROFILE_DIR = ADDON_DIR / "user_files" / "browser_profile"
 BUY_ME_A_COFFEE_URL = "https://buymeacoffee.com/sleepblacksheep"
+ADDON_VERSION = "0.1.8"
 
 _tracker = MissedSessionTracker()
 _browser_dock: UWorldBrowserDock | None = None
 _shortcuts: list[QShortcut] = []
 _cached_config: dict[str, Any] | None = None
+_chrome_bridge: ChromeBridgeServer | None = None
+_last_imported_set: dict[str, Any] | None = None
 
 
 def _get_config() -> dict[str, Any]:
@@ -37,6 +51,7 @@ def _save_config(new_config: dict[str, Any]) -> None:
     global _cached_config
     _cached_config = dict(new_config)
     mw.addonManager.writeConfig(__name__, _cached_config)
+    _sync_chrome_bridge()
     if _browser_dock is not None:
         _browser_dock.refresh_bookmarks()  # Also updates missed-card badge & footer status
         _browser_dock.apply_browser_settings()
@@ -113,6 +128,230 @@ def _open_browser_search(query: str) -> None:
     browser.activateWindow()
 
 
+def _inspect_set_cards(qids: list[str], step: str = "all", card_scope: str = SCOPE_ALL) -> CardBreakdown | None:
+    col = getattr(mw, "col", None)
+    if col is None:
+        return None
+    try:
+        return inspect_matching_cards(col, qids, step=step, card_scope=card_scope)
+    except Exception:
+        return None
+
+
+def _run_set_conversion(options: SetConversionOptions) -> SetConversionResult:
+    col = getattr(mw, "col", None)
+    result = apply_set_conversion(col, options)
+    if result.ok:
+        try:
+            mw.reset()
+            if result.deck_id is not None:
+                mw.moveToState("overview")
+            else:
+                mw.moveToState("deckBrowser")
+        except Exception:
+            pass
+        tooltip(result.message)
+    return result
+
+
+def _open_convert_set_dialog(
+    initial_qids: list[str] | None = None,
+    incorrect_qids: list[str] | None = None,
+    set_name: str = "",
+    default_step: str = "all",
+    source_label: str = "",
+) -> None:
+    qids = list(initial_qids) if initial_qids else []
+    inc_qids = list(incorrect_qids) if incorrect_qids else []
+    name = set_name
+    source = source_label
+
+    if not qids and _browser_dock is not None:
+        dock_qids, dock_inc, dock_name = _browser_dock.get_detected_set_qids()
+        if dock_qids:
+            qids = dock_qids
+            inc_qids = dock_inc
+            name = name or dock_name
+            source = source or "UHub"
+
+    if not qids and _last_imported_set:
+        qids = list(_last_imported_set.get("qids") or [])
+        inc_qids = list(_last_imported_set.get("incorrect_qids") or [])
+        name = name or str(_last_imported_set.get("set_name") or "")
+        source = source or "Chrome Extension"
+
+    if not qids:
+        try:
+            qids = parse_qid_input(QApplication.clipboard().text() or "")[:80]
+            if qids:
+                source = source or "clipboard"
+        except Exception:
+            pass
+
+    parent_win = (
+        _browser_dock
+        if (_browser_dock is not None and _browser_dock.isVisible() and _browser_dock.isFloating())
+        else mw
+    )
+    dialog = ConvertSetDialog(
+        parent=parent_win,
+        config=_get_config(),
+        initial_qids=qids,
+        incorrect_qids=inc_qids,
+        set_name=name,
+        default_step=default_step,
+        source_label=source,
+        on_inspect=_inspect_set_cards,
+        on_apply=_run_set_conversion,
+    )
+    dialog.exec()
+    if _browser_dock is not None and _browser_dock.isVisible() and _browser_dock.isFloating():
+        _browser_dock.raise_()
+        _browser_dock.activateWindow()
+
+
+def _call_on_main_sync(fn: Any, timeout: float = 10.0) -> Any:
+    """Execute a callable safely on Anki's Qt main thread from the bridge worker thread."""
+    import threading
+
+    done = threading.Event()
+    box: dict[str, Any] = {}
+
+    def _runner() -> None:
+        try:
+            box["value"] = fn()
+        except Exception as exc:
+            box["error"] = exc
+        finally:
+            done.set()
+
+    taskman = getattr(mw, "taskman", None)
+    if taskman is not None and hasattr(taskman, "run_on_main"):
+        taskman.run_on_main(_runner)
+    else:
+        _runner()
+    done.wait(timeout=timeout)
+    if "error" in box:
+        raise box["error"]
+    return box.get("value")
+
+
+def _handle_bridge_preview(qids: list[str], step: str, card_scope: str) -> dict[str, Any]:
+    info = _call_on_main_sync(lambda: _inspect_set_cards(qids, step=step, card_scope=card_scope))
+    if info is None:
+        return {"qid_count": len(qids), "matching_cards": 0, "suspended_cards": 0, "new_cards": 0}
+    return {
+        "qid_count": len(qids),
+        "matching_cards": info.total,
+        "suspended_cards": info.suspended,
+        "new_cards": info.new,
+        "review_cards": info.review,
+    }
+
+
+def _handle_bridge_import(payload: dict[str, Any]) -> dict[str, Any]:
+    global _last_imported_set
+    _last_imported_set = dict(payload)
+
+    def _run_on_main() -> dict[str, Any]:
+        cfg = _get_config()
+        if _browser_dock is not None:
+            _browser_dock.set_external_set_qids(
+                payload["qids"],
+                payload.get("incorrect_qids") or [],
+                payload.get("set_name") or "",
+            )
+
+        if payload["action"] == "review_now":
+            options = SetConversionOptions(
+                qids=tuple(payload["qids"]),
+                step=payload["step"],
+                mode=payload["mode"] if payload.get("has_mode") else str(cfg.get("set_convert_mode", MODE_FILTERED_DECK)),
+                due_days=(
+                    int(payload["due_days"])
+                    if payload.get("due_days") is not None
+                    else int(cfg.get("set_convert_due_days", 0))
+                ),
+                unsuspend=(
+                    bool(payload["unsuspend"])
+                    if payload.get("unsuspend") is not None
+                    else bool(cfg.get("set_convert_unsuspend", True))
+                ),
+                card_scope=(
+                    payload["card_scope"]
+                    if payload.get("has_card_scope")
+                    else str(cfg.get("set_convert_card_scope", SCOPE_ALL))
+                ),
+                deck_name=payload.get("set_name") or "",
+            )
+            result = _run_set_conversion(options)
+            try:
+                mw.raise_()
+                mw.activateWindow()
+            except Exception:
+                pass
+            return {
+                "converted": result.ok,
+                "message": result.message,
+                "affected_count": result.affected_count,
+                "deck_name": result.deck_name,
+            }
+
+        try:
+            mw.raise_()
+            mw.activateWindow()
+        except Exception:
+            pass
+        _open_convert_set_dialog(
+            initial_qids=payload["qids"],
+            incorrect_qids=payload.get("incorrect_qids") or [],
+            set_name=payload.get("set_name") or "",
+            default_step=payload["step"],
+            source_label="Chrome Extension",
+        )
+        return {
+            "opened_dialog": True,
+            "message": f"Loaded {len(payload['qids'])} QID(s) in Anki.",
+        }
+
+    return _call_on_main_sync(_run_on_main) or {"message": "Sent to Anki."}
+
+
+def _bridge_status_text() -> str:
+    cfg = _get_config()
+    if not cfg.get("chrome_bridge_enabled", True):
+        return "○ Disabled"
+    if _chrome_bridge is not None and _chrome_bridge.is_running:
+        return f"● Listening on 127.0.0.1:{_chrome_bridge.port}"
+    if _chrome_bridge is not None and _chrome_bridge.last_error:
+        return f"⚠ {_chrome_bridge.last_error}"
+    return "○ Not running"
+
+
+def _sync_chrome_bridge() -> None:
+    global _chrome_bridge
+    cfg = _get_config()
+    enabled = bool(cfg.get("chrome_bridge_enabled", True))
+    port = int(cfg.get("chrome_bridge_port", DEFAULT_BRIDGE_PORT) or DEFAULT_BRIDGE_PORT)
+    if not enabled:
+        if _chrome_bridge is not None:
+            _chrome_bridge.stop()
+        return
+    if _chrome_bridge is None:
+        _chrome_bridge = ChromeBridgeServer(
+            version=ADDON_VERSION,
+            get_token=lambda: str(_get_config().get("chrome_bridge_token", "")),
+            on_preview=_handle_bridge_preview,
+            on_import=_handle_bridge_import,
+        )
+    _chrome_bridge.start(port=port)
+
+
+def _stop_chrome_bridge() -> None:
+    if _chrome_bridge is not None:
+        _chrome_bridge.stop()
+
+
 def _ensure_browser() -> UWorldBrowserDock:
     global _browser_dock
     if _browser_dock is None:
@@ -129,6 +368,7 @@ def _ensure_browser() -> UWorldBrowserDock:
             on_create_test_url_pinned=_save_create_test_url,
             on_open_browser_search=_open_browser_search,
             on_count_cards=_count_matching_cards,
+            on_open_convert_set=_open_convert_set_dialog,
             tracker=_tracker,
         )
         mw.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, _browser_dock)
@@ -142,7 +382,7 @@ def _is_dock_open() -> bool:
 
 
 def _sync_home_buttons_visibility() -> None:
-    """Hide the Deck Browser & Overview launch buttons while Study Hub is open."""
+    """Hide the Deck Browser & Overview launch buttons while UHub is open."""
     show_js = "false" if _is_dock_open() else "true"
     script = (
         f"(() => {{"
@@ -262,6 +502,7 @@ def _open_settings() -> None:
         parent=parent_win,
         config=_get_config(),
         on_save=_save_config,
+        bridge_status=_bridge_status_text(),
     )
     dialog.exec()
     if _browser_dock is not None and _browser_dock.isVisible() and _browser_dock.isFloating():
@@ -272,10 +513,14 @@ def _open_settings() -> None:
 def _register_menu_and_shortcuts() -> None:
     cfg = _get_config()
 
-    menu = mw.form.menuTools.addMenu("Study Hub")
+    menu = mw.form.menuTools.addMenu("UHub")
     toggle_action = QAction("Show / Hide Pane", mw)
     toggle_action.triggered.connect(_toggle_browser)
     menu.addAction(toggle_action)
+
+    convert_action = QAction("Convert UWorld Set to Deck…", mw)
+    convert_action.triggered.connect(lambda: _open_convert_set_dialog())
+    menu.addAction(convert_action)
 
     settings_action = QAction("Settings…", mw)
     settings_action.triggered.connect(_open_settings)
@@ -334,17 +579,17 @@ def _home_button_style(position_css: str) -> str:
 
 
 def _on_deck_browser_will_render_content(deck_browser: Any, content: Any) -> None:
-    """Place a sleek 'Open Study Hub' button immediately to the right of the deck settings gear icon."""
+    """Place a sleek 'Open UHub' button immediately to the right of the deck settings gear icon."""
     style = _home_button_style("position:absolute; top:14px; right:18px; z-index:999; ")
     hidden_flag = "true" if _is_dock_open() else "false"
     button_html = (
         '<button id="uwlib-home-btn" type="button" data-uw-display="inline-block" '
         'onclick="pycmd(\'uwlib_toggle\'); return false;" '
-        'title="Open Study Hub for UWorld (Ctrl+Shift+U)" '
+        'title="Open UHub (Ctrl+Shift+U)" '
         f'style="{style}" '
         'onmouseover="this.style.background=\'#0369a1\'" '
         'onmouseout="this.style.background=\'#0284c7\'">'
-        "Open Study Hub"
+        "Open UHub"
         "</button>"
         "<script>"
         "(() => {"
@@ -380,18 +625,18 @@ def _on_deck_browser_will_render_content(deck_browser: Any, content: Any) -> Non
 
 
 def _on_overview_will_render_content(overview: Any, content: Any) -> None:
-    """Place 'Open Study Hub' right below Smart Search (AnkiHub) or Study Now on the Deck Overview screen."""
+    """Place 'Open UHub' right below Smart Search (AnkiHub) or Study Now on the Deck Overview screen."""
     style = _home_button_style("margin:7px auto 0; ")
     hidden_flag = "true" if _is_dock_open() else "false"
     button_html = (
         '<div id="uwlib-overview-wrap" style="text-align:center;">'
         '<button id="uwlib-overview-btn" type="button" data-uw-display="inline-block" '
         'onclick="pycmd(\'uwlib_toggle\'); return false;" '
-        'title="Open Study Hub for UWorld (Ctrl+Shift+U)" '
+        'title="Open UHub (Ctrl+Shift+U)" '
         f'style="{style}" '
         'onmouseover="this.style.background=\'#0369a1\'" '
         'onmouseout="this.style.background=\'#0284c7\'">'
-        "Open Study Hub"
+        "Open UHub"
         "</button>"
         "</div>"
         "<script>"
@@ -442,6 +687,10 @@ def _init() -> None:
     theme_hook = getattr(gui_hooks, "theme_did_change", None)
     if theme_hook is not None and hasattr(theme_hook, "append"):
         theme_hook.append(_on_theme_changed)
+    close_hook = getattr(gui_hooks, "profile_will_close", None)
+    if close_hook is not None and hasattr(close_hook, "append"):
+        close_hook.append(_stop_chrome_bridge)
+    _sync_chrome_bridge()
 
 
 _init()

@@ -36,7 +36,7 @@ class FindCardsDialog(QDialog):
     ) -> None:
         super().__init__(parent)
         self.setObjectName("uwlib_settings_dialog")
-        self.setWindowTitle("Find Cards from UWorld — Study Hub")
+        self.setWindowTitle("Find Cards from UWorld — UHub")
         self.resize(460, 320)
 
         self._count_cards = count_cards

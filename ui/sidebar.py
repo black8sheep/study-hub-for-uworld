@@ -1,4 +1,4 @@
-"""Sleek, modern single-window Study Hub for UWorld (Unofficial) pane docked inside Anki."""
+"""Sleek, modern single-window UHub — Study Hub for UWorld (Unofficial) pane docked inside Anki."""
 
 from __future__ import annotations
 
@@ -50,6 +50,7 @@ from ..core.uworld_scripts import (
     build_auto_collapse_script,
     build_auto_open_library_script,
     build_compat_script,
+    build_completed_set_detect_script,
     build_create_test_script,
     build_in_app_search_call,
     build_login_autofill_script,
@@ -123,7 +124,7 @@ class _SafeWebEnginePage(QWebEnginePage if _WEBENGINE_AVAILABLE else object):  #
 
 
 class UWorldBrowserDock(QDockWidget):
-    """Modern, full-height Study Hub browser docked seamlessly inside Anki."""
+    """Modern, full-height UHub browser docked seamlessly inside Anki."""
 
     def __init__(
         self,
@@ -139,9 +140,10 @@ class UWorldBrowserDock(QDockWidget):
         on_create_test_url_pinned: Callable[[str, str], None] | None = None,
         on_open_browser_search: Callable[[str], None] | None = None,
         on_count_cards: Callable[[str], int | None] | None = None,
+        on_open_convert_set: Callable[..., None] | None = None,
         tracker: MissedSessionTracker | None = None,
     ) -> None:
-        super().__init__("Study Hub", parent)
+        super().__init__("UHub", parent)
         self.setObjectName("uwlib_sidebar_dock")
         self.setAllowedAreas(
             Qt.DockWidgetArea.LeftDockWidgetArea | Qt.DockWidgetArea.RightDockWidgetArea
@@ -159,6 +161,7 @@ class UWorldBrowserDock(QDockWidget):
         self._on_create_test_url_pinned = on_create_test_url_pinned
         self._on_open_browser_search = on_open_browser_search
         self._on_count_cards = on_count_cards
+        self._on_open_convert_set = on_open_convert_set
         self._tracker = tracker if tracker is not None else MissedSessionTracker()
 
         self._current_qids: list[str] = []
@@ -166,6 +169,12 @@ class UWorldBrowserDock(QDockWidget):
         self._live_test_item = ""
         self._live_test_step = ""
         self._visited_test_qids: list[str] = []
+        self._results_qids: list[str] = []
+        self._results_incorrect_qids: list[str] = []
+        self._results_set_name = ""
+        self._external_set_qids: list[str] = []
+        self._external_incorrect_qids: list[str] = []
+        self._external_set_name = ""
         self._browser_loaded_once = False
         self._layout_applied_once = False
         self._auto_opened_library_once = False
@@ -251,7 +260,7 @@ class UWorldBrowserDock(QDockWidget):
         self._width_full_btn.setText("Full")
         self._width_full_btn.setProperty("class", "uwlib_seg_btn")
         self._width_full_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._width_full_btn.setToolTip("Expand Study Hub full-screen for QBank blocks")
+        self._width_full_btn.setToolTip("Expand UHub full-screen for QBank blocks")
         self._width_full_btn.clicked.connect(self.toggle_full_mode)
         width_row.addWidget(self._width_full_btn)
         toolbar.addWidget(width_group)
@@ -281,7 +290,7 @@ class UWorldBrowserDock(QDockWidget):
         self._close_btn.setText("×")
         self._close_btn.setProperty("class", "uwlib_close_btn")
         self._close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._close_btn.setToolTip("Hide Study Hub (Ctrl+Shift+U)")
+        self._close_btn.setToolTip("Hide UHub (Ctrl+Shift+U)")
         self._close_btn.clicked.connect(self.hide)
         util_row.addWidget(self._more_btn)
         util_row.addWidget(self._close_btn)
@@ -465,7 +474,7 @@ class UWorldBrowserDock(QDockWidget):
         self._width_full_btn.setToolTip(
             "Exit full-screen mode and dock back inside Anki"
             if is_full
-            else "Expand Study Hub full-screen for QBank blocks"
+            else "Expand UHub full-screen for QBank blocks"
         )
         for btn, active in (
             (self._width_50_btn, is_50),
@@ -479,11 +488,11 @@ class UWorldBrowserDock(QDockWidget):
                 style.polish(btn)
 
     def toggle_full_mode(self) -> None:
-        """Toggle distraction-free full-screen QBank mode inside Study Hub."""
+        """Toggle distraction-free full-screen QBank mode inside UHub."""
         self.set_full_mode(not self._is_full_mode)
 
     def set_full_mode(self, enabled: bool) -> None:
-        """Expand Study Hub across the screen for QBank blocks, or dock back into Anki."""
+        """Expand UHub across the screen for QBank blocks, or dock back into Anki."""
         if enabled:
             if not self._is_full_mode:
                 self._pre_full_ratio = self._width_ratio
@@ -926,13 +935,23 @@ class UWorldBrowserDock(QDockWidget):
         )
         menu.addAction(block_action)
 
+        det_qids, _det_inc, _det_name = self.get_detected_set_qids()
+        convert_label = (
+            f"Convert Set to Study Deck ({len(det_qids)} QIDs)…"
+            if det_qids
+            else "Convert Set to Study Deck…"
+        )
+        convert_action = QAction(convert_label, menu)
+        convert_action.triggered.connect(self._open_convert_set_from_dock)
+        menu.addAction(convert_action)
+
         paste_action = QAction("Enter / Paste QIDs…", menu)
         paste_action.triggered.connect(lambda: self.open_find_cards_dialog())
         menu.addAction(paste_action)
 
-        if visited_count > 0:
+        if visited_count > 0 or self._results_qids:
             menu.addSeparator()
-            clear_action = QAction("Clear Visited Question IDs", menu)
+            clear_action = QAction("Clear Visited / Detected QIDs", menu)
             clear_action.triggered.connect(self._clear_visited_test_qids)
             menu.addAction(clear_action)
 
@@ -942,8 +961,72 @@ class UWorldBrowserDock(QDockWidget):
 
     def _clear_visited_test_qids(self) -> None:
         self._visited_test_qids.clear()
+        self._results_qids.clear()
+        self._results_incorrect_qids.clear()
+        self._results_set_name = ""
         self._set_status("Cleared visited test Question IDs.", "ok")
         tooltip("Cleared visited test Question IDs")
+
+    def set_external_set_qids(
+        self,
+        qids: list[str],
+        incorrect_qids: list[str] | None = None,
+        set_name: str = "",
+    ) -> None:
+        self._external_set_qids = list(qids)
+        self._external_incorrect_qids = list(incorrect_qids or [])
+        self._external_set_name = set_name
+
+    def get_detected_set_qids(self) -> tuple[list[str], list[str], str]:
+        """Return (all_qids, incorrect_qids, set_name) prioritizing results page -> visited -> Chrome."""
+        if self._results_qids:
+            return list(self._results_qids), list(self._results_incorrect_qids), self._results_set_name
+        if self._visited_test_qids:
+            return list(self._visited_test_qids), [], self._results_set_name
+        if self._external_set_qids:
+            return list(self._external_set_qids), list(self._external_incorrect_qids), self._external_set_name
+        return [], [], ""
+
+    def _open_convert_set_from_dock(self) -> None:
+        if self._on_open_convert_set is None:
+            return
+        qids, inc_qids, name = self.get_detected_set_qids()
+        source = (
+            "UWorld Results Page"
+            if self._results_qids
+            else ("visited test block" if self._visited_test_qids else ("Chrome Extension" if self._external_set_qids else ""))
+        )
+        self._on_open_convert_set(
+            initial_qids=qids,
+            incorrect_qids=inc_qids,
+            set_name=name,
+            default_step=self._live_test_step or "all",
+            source_label=source,
+        )
+
+    def _detect_completed_set_on_page(self) -> None:
+        if self._web_view is None:
+            return
+
+        def _on_scanned(result: object) -> None:
+            if not isinstance(result, dict):
+                return
+            if not result.get("onResultsPage"):
+                return
+            qids = [str(x).strip() for x in (result.get("qids") or []) if str(x).strip()]
+            inc = [str(x).strip() for x in (result.get("incorrectQids") or []) if str(x).strip()]
+            test_id = str(result.get("testId") or "").strip()
+            if qids:
+                self._results_qids = qids
+                self._results_incorrect_qids = inc
+                self._results_set_name = f"Block {test_id}" if test_id else ""
+                inc_part = f" ({len(inc)} incorrect)" if inc else ""
+                self._set_status(
+                    f"Finished set detected: {len(qids)} QIDs{inc_part} — Find Cards ▾ → Convert Set to Study Deck!",
+                    "ok",
+                )
+
+        self._web_view.page().runJavaScript(build_completed_set_detect_script(), _on_scanned)
 
     def open_find_cards_dialog(self, initial_qids: list[str] | None = None) -> None:
         """Open the modern Find Cards dialog pre-filled with live/card/clipboard QIDs."""
@@ -1543,6 +1626,9 @@ class UWorldBrowserDock(QDockWidget):
         self._sync_context_controls()
         self._maybe_open_medical_library()
         self._update_test_qid_polling()
+        url_l = url.toString().lower()
+        if any(tok in url_l for tok in ("testresults", "testanalysis", "testreview", "reviewtest", "previoustests", "/results", "/analysis", "/performance")):
+            QTimer.singleShot(900, self._detect_completed_set_on_page)
 
     def _on_load_started(self) -> None:
         self._is_loading = True
@@ -1561,6 +1647,8 @@ class UWorldBrowserDock(QDockWidget):
             self._maybe_open_medical_library()
             self._schedule_python_collapse()
             self._update_test_qid_polling()
+            self._detect_completed_set_on_page()
+            QTimer.singleShot(1400, self._detect_completed_set_on_page)
         else:
             self._set_status("Could not load page. Check connection or click ↗ for browser.", "error")
 

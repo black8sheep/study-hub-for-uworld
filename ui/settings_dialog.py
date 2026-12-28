@@ -88,21 +88,23 @@ def _make_card(parent: QWidget, title: str, subtitle: str = "") -> tuple[QFrame,
 
 
 class SettingsDialog(QDialog):
-    """Sleek modern settings window accessible via Tools → Study Hub or the ⚙ button."""
+    """Sleek modern settings window accessible via Tools → UHub or the ⚙ button."""
 
     def __init__(
         self,
         parent: QWidget,
         config: dict,
         on_save: Callable[[dict], None],
+        bridge_status: str = "",
     ) -> None:
         super().__init__(parent)
         self.setObjectName("uwlib_settings_dialog")
-        self.setWindowTitle("Study Hub for UWorld (Unofficial) — Settings")
+        self.setWindowTitle("UHub — Settings")
         self.resize(560, 620)
 
         self._config = dict(config)
         self._on_save = on_save
+        self._bridge_status = bridge_status
         self.setStyleSheet(build_settings_qss(get_tokens(parent)))
         self._build_ui()
 
@@ -131,12 +133,12 @@ class SettingsDialog(QDialog):
 
         title_col = QVBoxLayout()
         title_col.setSpacing(2)
-        header_title = QLabel("Study Hub for UWorld (Unofficial)", self)
+        header_title = QLabel("UHub", self)
         header_title.setStyleSheet("font-size: 17px; font-weight: 700;")
         title_col.addWidget(header_title)
 
         header_sub = QLabel(
-            "Independent community add-on — not affiliated with UWorld or Ankitects. Configure layout, automation, and saved login.",
+            "Unofficial Study Hub for UWorld — not affiliated with UWorld or Ankitects. Configure layout, automation, and saved login.",
             self,
         )
         header_sub.setProperty("class", "uwlib_helper")
@@ -146,7 +148,7 @@ class SettingsDialog(QDialog):
 
         coffee_btn = QPushButton("☕ Buy Me a Coffee", self)
         coffee_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        coffee_btn.setToolTip("Support Study Hub by buying a coffee (opens browser)")
+        coffee_btn.setToolTip("Support UHub by buying a coffee (opens browser)")
         coffee_btn.setStyleSheet(
             "QPushButton { background: #ffdd00; color: #111827; border: 1px solid #eab308; "
             "border-radius: 999px; padding: 6px 13px; font-size: 11.5px; font-weight: 700; } "
@@ -342,6 +344,75 @@ class SettingsDialog(QDialog):
 
         test_layout.addLayout(test_form)
         cards.addWidget(test_card)
+
+        # Card 2c: Convert Finished Sets & Chrome Extension Bridge
+        conv_card, conv_layout = _make_card(
+            body,
+            "Finished UWorld Sets & Chrome Extension",
+            "Defaults for turning completed UWorld blocks into study decks (from UHub or Chrome).",
+        )
+        conv_form = QFormLayout()
+        conv_form.setSpacing(8)
+
+        self._set_convert_mode = QComboBox()
+        self._set_convert_mode.addItem("Create / Update Filtered Deck", "filtered_deck")
+        self._set_convert_mode.addItem("Set Due Date in existing deck", "set_due_date")
+        cm_idx = self._set_convert_mode.findData(str(self._config.get("set_convert_mode", "filtered_deck")).lower())
+        self._set_convert_mode.setCurrentIndex(cm_idx if cm_idx >= 0 else 0)
+        conv_form.addRow("Default action:", self._set_convert_mode)
+
+        due_row = QHBoxLayout()
+        self._set_convert_due_days = QSpinBox()
+        self._set_convert_due_days.setRange(0, 365)
+        self._set_convert_due_days.setSuffix(" days")
+        self._set_convert_due_days.setValue(int(self._config.get("set_convert_due_days", 0)))
+        due_row.addWidget(self._set_convert_due_days)
+
+        scope_lbl = QLabel("Cards:", conv_card)
+        scope_lbl.setProperty("class", "uwlib_field_label")
+        due_row.addSpacing(10)
+        due_row.addWidget(scope_lbl)
+
+        self._set_convert_scope = QComboBox()
+        self._set_convert_scope.addItem("All matching", "all")
+        self._set_convert_scope.addItem("Only New & Suspended", "new_or_suspended")
+        cs_idx = self._set_convert_scope.findData(str(self._config.get("set_convert_card_scope", "all")).lower())
+        self._set_convert_scope.setCurrentIndex(cs_idx if cs_idx >= 0 else 0)
+        due_row.addWidget(self._set_convert_scope)
+        due_row.addStretch(1)
+        conv_form.addRow("Default due offset:", due_row)
+
+        self._set_convert_unsuspend = QCheckBox("Unsuspend matching cards automatically")
+        self._set_convert_unsuspend.setChecked(bool(self._config.get("set_convert_unsuspend", True)))
+        conv_form.addRow(self._set_convert_unsuspend)
+
+        self._chrome_bridge_enabled = QCheckBox("Enable local Chrome Extension bridge (127.0.0.1 only)")
+        self._chrome_bridge_enabled.setChecked(bool(self._config.get("chrome_bridge_enabled", True)))
+        conv_form.addRow(self._chrome_bridge_enabled)
+
+        bridge_row = QHBoxLayout()
+        self._chrome_bridge_port = QSpinBox()
+        self._chrome_bridge_port.setRange(1024, 65535)
+        self._chrome_bridge_port.setValue(int(self._config.get("chrome_bridge_port", 47683)))
+        bridge_row.addWidget(self._chrome_bridge_port)
+
+        tok_lbl = QLabel("Token:", conv_card)
+        tok_lbl.setProperty("class", "uwlib_field_label")
+        bridge_row.addSpacing(10)
+        bridge_row.addWidget(tok_lbl)
+
+        self._chrome_bridge_token = QLineEdit(str(self._config.get("chrome_bridge_token", "")))
+        self._chrome_bridge_token.setPlaceholderText("Optional pairing token")
+        bridge_row.addWidget(self._chrome_bridge_token, stretch=1)
+        conv_form.addRow("Bridge port:", bridge_row)
+
+        if self._bridge_status:
+            st_lbl = QLabel(self._bridge_status, conv_card)
+            st_lbl.setProperty("class", "uwlib_helper")
+            conv_form.addRow("Bridge status:", st_lbl)
+
+        conv_layout.addLayout(conv_form)
+        cards.addWidget(conv_card)
 
         # Card 3: Saved Login (OS Keychain)
         login_card, login_layout = _make_card(
@@ -561,6 +632,13 @@ class SettingsDialog(QDialog):
                     "step2": self._ct_url_step2.text().strip(),
                     "step3": self._ct_url_step3.text().strip(),
                 },
+                "set_convert_mode": str(self._set_convert_mode.currentData() or "filtered_deck"),
+                "set_convert_due_days": self._set_convert_due_days.value(),
+                "set_convert_unsuspend": self._set_convert_unsuspend.isChecked(),
+                "set_convert_card_scope": str(self._set_convert_scope.currentData() or "all"),
+                "chrome_bridge_enabled": self._chrome_bridge_enabled.isChecked(),
+                "chrome_bridge_port": self._chrome_bridge_port.value(),
+                "chrome_bridge_token": self._chrome_bridge_token.text().strip(),
                 "bookmarks": parse_bookmarks_text(self._bookmarks_edit.toPlainText()),
             }
         )

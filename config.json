@@ -30,6 +30,13 @@
     }
   ],
   "show_qid_badges": true,
+  "set_convert_mode": "filtered_deck",
+  "set_convert_due_days": 0,
+  "set_convert_unsuspend": true,
+  "set_convert_card_scope": "all",
+  "chrome_bridge_enabled": true,
+  "chrome_bridge_port": 47683,
+  "chrome_bridge_token": "",
   "shortcut_toggle_sidebar": "Ctrl+Shift+U",
   "shortcut_lookup_selection": "Ctrl+Alt+U"
 }
