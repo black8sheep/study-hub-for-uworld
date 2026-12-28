@@ -29,7 +29,7 @@ from .ui.sidebar import UWorldBrowserDock
 ADDON_DIR = Path(__file__).resolve().parent
 BROWSER_PROFILE_DIR = ADDON_DIR / "user_files" / "browser_profile"
 BUY_ME_A_COFFEE_URL = "https://buymeacoffee.com/sleepblacksheep"
-ADDON_VERSION = "0.1.8"
+ADDON_VERSION = "0.1.9"
 
 _tracker = MissedSessionTracker()
 _browser_dock: UWorldBrowserDock | None = None
@@ -94,6 +94,12 @@ def _save_create_test_url(step: str, url: str) -> None:
     urls = dict(cfg.get("create_test_urls", {})) if isinstance(cfg.get("create_test_urls"), dict) else {}
     urls[step] = url
     cfg["create_test_urls"] = urls
+    _save_config_quiet(cfg)
+
+
+def _save_create_test_defaults(updates: dict[str, Any]) -> None:
+    cfg = _get_config()
+    cfg.update(updates)
     _save_config_quiet(cfg)
 
 
@@ -369,6 +375,7 @@ def _ensure_browser() -> UWorldBrowserDock:
             on_open_browser_search=_open_browser_search,
             on_count_cards=_count_matching_cards,
             on_open_convert_set=_open_convert_set_dialog,
+            on_save_create_test_defaults=_save_create_test_defaults,
             tracker=_tracker,
         )
         mw.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, _browser_dock)

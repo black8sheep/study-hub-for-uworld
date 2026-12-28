@@ -89,12 +89,17 @@
     const incCount = (captured.incorrectQids || []).length;
 
     if (allCount > 0) {
-      const label = captured.testId ? `Block #${captured.testId}` : "Saved UWorld set";
+      const label = captured.testName
+        ? `Test ${captured.testName}`
+        : (captured.testId ? `Block #${captured.testId}` : "Saved UWorld set");
+      const filterNote = captured.filterLabel && captured.filterLabel.toLowerCase() !== "all"
+        ? ` · Show: ${captured.filterLabel}`
+        : "";
       qidSummary.textContent = incCount > 0
-        ? `${label}: ${allCount} QIDs (${incCount} incorrect)`
-        : `${label}: ${allCount} QIDs captured`;
-      if (!setName.value && captured.testId) {
-        setName.value = `Block ${captured.testId}`;
+        ? `${label}: ${allCount} QIDs (${incCount} incorrect)${filterNote}`
+        : `${label}: ${allCount} QIDs captured${filterNote}`;
+      if (!setName.value && (captured.testName || captured.testId)) {
+        setName.value = captured.testName ? `Test ${captured.testName}` : `Block ${captured.testId}`;
       }
     } else {
       qidSummary.textContent = "Open a finished UWorld block or test tab to capture Question IDs.";

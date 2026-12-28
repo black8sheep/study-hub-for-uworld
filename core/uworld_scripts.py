@@ -223,6 +223,7 @@ def build_create_test_script(
     step: str,
     test_mode: str = "tutor",
     timing_mode: str = "untimed",
+    review_track: str = "keep",
     auto_generate: bool = True,
     qids_already_filled: bool = False,
     awaiting_confirmation: bool = False,
@@ -246,6 +247,7 @@ def build_create_test_script(
             "stepLabel": {"step1": "Step 1", "step2": "Step 2 CK", "step3": "Step 3"}.get(step, ""),
             "testMode": test_mode,
             "timingMode": timing_mode,
+            "reviewTrack": review_track,
             "autoGenerate": bool(auto_generate),
             "qidsAlreadyFilled": bool(qids_already_filled),
             "awaitingConfirmation": bool(awaiting_confirmation),
@@ -338,7 +340,30 @@ def build_create_test_script(
     return null;
   }
 
+  function applyReviewTrack() {
+    if (!CFG.reviewTrack || CFG.reviewTrack === "keep") return;
+    const wantRe =
+      CFG.reviewTrack === "shelf_review"
+        ? /\bshelf\s*review\b/i
+        : CFG.reviewTrack === "step2_review"
+          ? /\bstep\s*2\s*review\b/i
+          : null;
+    if (!wantRe) return;
+    const tabs = Array.from(document.querySelectorAll('[role="tab"]'));
+    for (const tab of tabs) {
+      if (!isVisible(tab)) continue;
+      const txt = (tab.textContent || "").replace(/\s+/g, " ").trim();
+      if (!wantRe.test(txt)) continue;
+      const selected =
+        tab.getAttribute("aria-selected") === "true" ||
+        tab.classList.contains("mat-tab-label-active");
+      if (!selected) clickSafely(tab);
+      return;
+    }
+  }
+
   function applyModeOptions() {
+    applyReviewTrack();
     // Verified Angular Material structure: mat-slide-toggle has .mat-checked when ON;
     // clicking label.mat-slide-toggle-label toggles it reliably.
     const tutorTog = findSlideToggle("Tutor");
@@ -590,8 +615,11 @@ def build_test_qid_detect_script() -> str:
 def build_completed_set_detect_script() -> str:
     """Read-only snippet that extracts ONLY numeric Question IDs from a finished UWorld set page.
 
+    Verified live against apps.uworld.com/courseapp/.../performance/test/results/<courseId>/<testId>/<testName>:
+    - QID cell: td.mat-column-id ('1 - 106811')
+    - Status cell: td.mat-column-flag [aria-label='Answer status: Incorrect' | 'Answer status: Correct']
+    - Question List modal fallback: div[automationid='div-dialog-questionlist-content']
     Never reads question stems, answer choices, explanations, or images.
-    Returns `{ onResultsPage, onTestPage, testId, qids, incorrectQids, step }`.
     """
     return r"""
 (() => {
@@ -600,17 +628,36 @@ def build_completed_set_detect_script() -> str:
   const onTestPage = /\/testinterface(\/|$|\?)/.test(path) || href.includes("/testinterface/");
   const onResultsPage =
     !onTestPage &&
-    /(testresults|testanalysis|testreview|reviewtest|previoustests|\/results(\/|$|\?)|\/analysis(\/|$|\?)|\/performance(\/|$|\?))/.test(
+    /(\/performance\/test\/results|\/testresults|\/testreview|\/reviewtest|\/previoustests|\/results(\/|$|\?))/.test(
       path + " " + href
     );
+  const onAnalysisPage = !onTestPage && /\/performance\/test\/analysis/.test(path + " " + href);
 
-  // Extract optional numeric test/block ID from URL (e.g. /testresults/12345678).
-  const idMatch = href.match(/(?:testresults|testinterface|testanalysis|testreview|results)\/(\d{4,12})/);
-  const testId = idMatch ? idMatch[1] : "";
+  // Live UWorld URL format: /courseapp/usmle/v73/en-US/performance/test/results/<courseId>/<testId>/<testName>
+  let testId = "";
+  let testName = "";
+  const perfMatch = (location.pathname || "").match(
+    /\/performance\/test\/(?:results|analysis)\/\d+\/(\d+)(?:\/([^/?#]+))?/i
+  );
+  if (perfMatch) {
+    testId = perfMatch[1] || "";
+    testName = perfMatch[2] ? decodeURIComponent(perfMatch[2]).trim() : "";
+  } else {
+    const idMatch = href.match(/(?:testresults|testinterface|testanalysis|testreview|results)\/(\d{4,12})/);
+    if (idMatch) testId = idMatch[1];
+  }
 
-  const headerText = (document.body ? (document.body.innerText || "").slice(0, 800) : "");
-  const stepMatch = headerText.match(/\bstep\s*([123])\b/i) || href.match(/\bstep\s*([123])\b/i);
-  const step = stepMatch ? "step" + stepMatch[1] : "";
+  // Detect active exam step (e.g. "STEP 2 CK QBank" in button.mat-menu-trigger).
+  let step = "";
+  const triggerText = Array.from(
+    document.querySelectorAll('button.mat-menu-trigger, [role="button"].mat-menu-trigger')
+  )
+    .map((b) => b.innerText || b.textContent || "")
+    .join(" ");
+  const bodyHead = document.body ? (document.body.innerText || "").slice(0, 1200) : "";
+  const stepMatch =
+    (triggerText + " " + bodyHead).match(/\bstep\s*([123])\b/i) || href.match(/\bstep\s*([123])\b/i);
+  if (stepMatch) step = "step" + stepMatch[1];
 
   const qids = [];
   const seen = new Set();
@@ -632,73 +679,129 @@ def build_completed_set_detect_script() -> str:
   }
 
   function rowIsIncorrect(rowEl) {
-    const txt = (rowEl.innerText || rowEl.textContent || "").toLowerCase();
-    if (/\b(incorrect|wrong)\b/.test(txt)) return true;
-    if (rowEl.querySelector('[class*="incorrect" i], [class*="wrong" i], [aria-label*="incorrect" i], [title*="incorrect" i], .fa-times, .fa-xmark, .fa-close')) {
+    // Verified live UWorld Test Results flag column:
+    //   <div aria-label="Answer status: Incorrect"><i class="fal fa-lg fa-times"></i></div>
+    //   <div aria-label="Answer status: Correct"><i class="far fa-lg fa-check"></i></div>
+    if (
+      rowEl.querySelector(
+        '[aria-label*="Answer status: Incorrect" i], [aria-label*="Answer status: Omitted" i]'
+      )
+    ) {
       return true;
     }
-    return false;
+    if (rowEl.querySelector('[aria-label*="Answer status: Correct" i]')) {
+      return false;
+    }
+    if (
+      rowEl.querySelector(
+        "td.mat-column-flag i.fa-times, td.mat-column-flag i.fa-xmark, td.mat-column-flag i.fa-close"
+      )
+    ) {
+      return true;
+    }
+    if (
+      rowEl.querySelector(
+        '[class*="incorrect" i], [class*="wrong" i], [aria-label*="incorrect" i], [title*="incorrect" i]'
+      )
+    ) {
+      return true;
+    }
+    const txt = (rowEl.innerText || rowEl.textContent || "").toLowerCase();
+    return /\b(incorrect|wrong)\b/.test(txt);
   }
 
-  // 1. Explicit data attributes / QID-specific cells.
-  const qidNodes = document.querySelectorAll(
-    '[data-qid], [data-question-id], [automationid*="qid" i], [automationid*="questionid" i], [class*="qid" i], [class*="question-id" i], [class*="questionid" i]'
+  // 1. Verified live UWorld Test Results table: tr.mat-row -> td.mat-column-id ("1 - 106811") + td.mat-column-flag.
+  const idCells = Array.from(
+    document.querySelectorAll("tr.mat-row td.mat-column-id, tr.cdk-row td.cdk-column-id")
   );
-  for (const el of qidNodes) {
-    const attr = el.getAttribute("data-qid") || el.getAttribute("data-question-id") || "";
-    const raw = attr || (el.textContent || "");
-    const row = el.closest("tr, mat-row, [role='row']");
-    const bad = row ? rowIsIncorrect(row) : false;
-    const m = String(raw).trim().match(/^(?:q(?:uestion)?\s*id\s*[:#]?\s*)?(\d{3,7})$/i);
-    if (m) addQid(m[1], bad);
+  for (const cell of idCells) {
+    const cellTxt = (cell.innerText || cell.textContent || "").replace(/\s+/g, " ").trim();
+    const dashMatch = cellTxt.match(/[-\u2013]\s*(\d{3,7})\s*$/);
+    const plainMatch = cellTxt.match(/^(\d{3,7})$/);
+    const qid = dashMatch ? dashMatch[1] : plainMatch ? plainMatch[1] : "";
+    if (!qid) continue;
+    const row = cell.closest("tr.mat-row, tr.cdk-row, tr");
+    addQid(qid, row ? rowIsIncorrect(row) : false);
   }
 
-  // 2. Structured table/grid columns labeled "QId" / "Question ID" / "Question #".
-  const tables = document.querySelectorAll('table, mat-table, [role="table"], [role="grid"]');
-  for (const tbl of tables) {
-    const headerCells = Array.from(tbl.querySelectorAll('thead th, thead td, mat-header-cell, [role="columnheader"]'));
-    let qidCol = -1;
-    headerCells.forEach((cell, idx) => {
-      const label = (cell.textContent || "").replace(/\s+/g, " ").trim().toLowerCase();
-      if (/^(q(?:uestion)?\s*id|qid)$/.test(label)) qidCol = idx;
-    });
-    if (qidCol < 0) continue;
-    const rows = Array.from(tbl.querySelectorAll('tbody tr, mat-row, [role="row"]'));
-    for (const row of rows) {
-      const cells = Array.from(row.querySelectorAll('td, mat-cell, [role="cell"]'));
-      if (cells.length <= qidCol) continue;
-      const cellTxt = (cells[qidCol].textContent || "").trim();
-      if (/^\d{3,7}$/.test(cellTxt)) {
-        addQid(cellTxt, rowIsIncorrect(row));
+  // 2. Verified live Question List modal fallback: div[automationid="div-dialog-questionlist-content"].
+  if (qids.length === 0) {
+    const qlModal = document.querySelector('div[automationid="div-dialog-questionlist-content"]');
+    if (qlModal) {
+      const hits = (qlModal.innerText || qlModal.textContent || "").match(/\b\d{3,7}\b/g) || [];
+      for (const h of hits) addQid(h, false);
+    }
+  }
+
+  // 3. Generic data-qid / automationid / class attributes.
+  if (qids.length === 0) {
+    const qidNodes = document.querySelectorAll(
+      '[data-qid], [data-question-id], [automationid*="qid" i], [automationid*="questionid" i], [class*="qid" i], [class*="question-id" i], [class*="questionid" i]'
+    );
+    for (const el of qidNodes) {
+      const attr = el.getAttribute("data-qid") || el.getAttribute("data-question-id") || "";
+      const raw = attr || el.textContent || "";
+      const m = String(raw).trim().match(/^(?:q(?:uestion)?\s*id\s*[:#]?\s*)?(\d{3,7})$/i);
+      if (!m) continue;
+      const row = el.closest('tr, mat-row, [role="row"]');
+      addQid(m[1], row ? rowIsIncorrect(row) : false);
+    }
+  }
+
+  // 4. Generic table column labeled "ID" / "QId" / "Question ID".
+  if (qids.length === 0) {
+    const tables = document.querySelectorAll('table, mat-table, [role="table"], [role="grid"]');
+    for (const tbl of tables) {
+      const headerCells = Array.from(
+        tbl.querySelectorAll('thead th, thead td, th.mat-header-cell, mat-header-cell, [role="columnheader"]')
+      );
+      let qidCol = -1;
+      headerCells.forEach((cell, idx) => {
+        const label = (cell.textContent || "").replace(/\s+/g, " ").trim().toLowerCase();
+        if (/^(id|q(?:uestion)?\s*id|qid)$/.test(label)) qidCol = idx;
+      });
+      if (qidCol < 0) continue;
+      const rows = Array.from(tbl.querySelectorAll('tbody tr, mat-row, [role="row"]'));
+      for (const row of rows) {
+        const cells = Array.from(row.querySelectorAll('td, mat-cell, [role="cell"]'));
+        if (cells.length <= qidCol) continue;
+        const cellTxt = (cells[qidCol].textContent || "").replace(/\s+/g, " ").trim();
+        const dashMatch = cellTxt.match(/[-\u2013]\s*(\d{3,7})\s*$/);
+        const plainMatch = cellTxt.match(/^(\d{3,7})$/);
+        const qid = dashMatch ? dashMatch[1] : plainMatch ? plainMatch[1] : "";
+        if (qid) addQid(qid, rowIsIncorrect(row));
       }
     }
   }
 
-  // 3. Fallback: explicit "Question Id: 15864" / "QID: 15864" patterns on results rows or page.
-  if (onResultsPage && qids.length === 0) {
-    const rows = Array.from(document.querySelectorAll('tr, mat-row, [role="row"], li, .question-row, .result-row')).slice(0, 200);
-    for (const row of rows) {
-      const txt = row.innerText || row.textContent || "";
-      const matches = txt.match(/(?:question\s*id|qid)\s*[:#]?\s*(\d{3,7})/ig) || [];
-      if (matches.length > 0) {
-        const bad = rowIsIncorrect(row);
-        for (const hit of matches) addQid(hit, bad);
-      }
-    }
-  }
-
-  // Also grab a single explicit QID if inside the live test interface header.
+  // 5. Fallback on test player header ("Question Id: 15864").
   if (onTestPage && qids.length === 0) {
-    const head = document.body ? (document.body.innerText || "").slice(0, 2500) : "";
-    const m = head.match(/question\s*id\s*[:#]?\s*(\d{3,7})/i) || head.match(/\bqid\s*[:#]?\s*(\d{3,7})/i);
+    const headerNodes = Array.from(
+      document.querySelectorAll(
+        "header, nav, .test-header, .header-bar, .top-bar, .question-header, .item-info, [class*='header' i]"
+      )
+    ).slice(0, 12);
+    const headerTxt =
+      headerNodes.map((n) => n.innerText || n.textContent || "").join("\n") + "\n" + bodyHead;
+    const m =
+      headerTxt.match(/question\s*id\s*[:#]?\s*(\d{3,7})/i) ||
+      headerTxt.match(/\bqid\s*[:#]?\s*(\d{3,7})/i);
     if (m) addQid(m[1], false);
   }
 
+  // Detect if Show: dropdown is narrowing visible rows (e.g. "Incorrect" instead of "All").
+  let filterLabel = "";
+  const showSel = document.querySelector('mat-select[aria-label="Show"], [aria-label="Show"]');
+  if (showSel) filterLabel = (showSel.innerText || showSel.textContent || "").replace(/\s+/g, " ").trim();
+
   return {
     onResultsPage,
+    onAnalysisPage,
     onTestPage,
     testId,
+    testName,
     step,
+    filterLabel,
     qids,
     incorrectQids,
     qidCount: qids.length,

@@ -15,6 +15,7 @@
   "auto_fill_login": true,
   "create_test_mode": "tutor",
   "create_test_timing": "untimed",
+  "create_test_review_track": "keep",
   "create_test_max_qids": 40,
   "auto_click_generate_test": true,
   "unassigned_qid_step": "",

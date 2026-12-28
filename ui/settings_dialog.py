@@ -328,6 +328,14 @@ class SettingsDialog(QDialog):
         self._auto_generate.setChecked(bool(self._config.get("auto_click_generate_test", True)))
         test_form.addRow(self._auto_generate)
 
+        self._test_review_track = QComboBox()
+        self._test_review_track.addItem("Leave as-is", "keep")
+        self._test_review_track.addItem("Step 2 Review", "step2_review")
+        self._test_review_track.addItem("Shelf Review", "shelf_review")
+        rt_idx = self._test_review_track.findData(str(self._config.get("create_test_review_track", "keep")).lower())
+        self._test_review_track.setCurrentIndex(rt_idx if rt_idx >= 0 else 0)
+        test_form.addRow("Step 2 Review tab:", self._test_review_track)
+
         raw_ct_urls = self._config.get("create_test_urls", {})
         ct_urls = raw_ct_urls if isinstance(raw_ct_urls, dict) else {}
         self._ct_url_step1 = QLineEdit(str(ct_urls.get("step1", "")))
@@ -624,6 +632,7 @@ class SettingsDialog(QDialog):
                 "auto_fill_login": self._auto_fill_login.isChecked(),
                 "create_test_mode": str(self._test_mode.currentData() or "tutor"),
                 "create_test_timing": str(self._test_timing.currentData() or "untimed"),
+                "create_test_review_track": str(self._test_review_track.currentData() or "keep"),
                 "create_test_max_qids": self._max_qids.value(),
                 "auto_click_generate_test": self._auto_generate.isChecked(),
                 "unassigned_qid_step": str(self._unassigned_step.currentData() or ""),

@@ -56,6 +56,7 @@ from ..core.uworld_scripts import (
     build_login_autofill_script,
     build_test_qid_detect_script,
 )
+from .create_test_dialog import CreateTestDialog
 from .find_cards_dialog import FindCardsDialog
 from .theme import build_sidebar_qss, get_tokens
 
@@ -141,6 +142,7 @@ class UWorldBrowserDock(QDockWidget):
         on_open_browser_search: Callable[[str], None] | None = None,
         on_count_cards: Callable[[str], int | None] | None = None,
         on_open_convert_set: Callable[..., None] | None = None,
+        on_save_create_test_defaults: Callable[[dict[str, object]], None] | None = None,
         tracker: MissedSessionTracker | None = None,
     ) -> None:
         super().__init__("UHub", parent)
@@ -162,6 +164,7 @@ class UWorldBrowserDock(QDockWidget):
         self._on_open_browser_search = on_open_browser_search
         self._on_count_cards = on_count_cards
         self._on_open_convert_set = on_open_convert_set
+        self._on_save_create_test_defaults = on_save_create_test_defaults
         self._tracker = tracker if tracker is not None else MissedSessionTracker()
 
         self._current_qids: list[str] = []
@@ -1016,13 +1019,18 @@ class UWorldBrowserDock(QDockWidget):
             qids = [str(x).strip() for x in (result.get("qids") or []) if str(x).strip()]
             inc = [str(x).strip() for x in (result.get("incorrectQids") or []) if str(x).strip()]
             test_id = str(result.get("testId") or "").strip()
+            test_name = str(result.get("testName") or "").strip()
+            filter_lbl = str(result.get("filterLabel") or "").strip()
+            if result.get("step"):
+                self._live_test_step = str(result.get("step"))
             if qids:
                 self._results_qids = qids
                 self._results_incorrect_qids = inc
-                self._results_set_name = f"Block {test_id}" if test_id else ""
+                self._results_set_name = f"Test {test_name}" if test_name else (f"Block {test_id}" if test_id else "")
                 inc_part = f" ({len(inc)} incorrect)" if inc else ""
+                filter_note = f" [Show: {filter_lbl}]" if filter_lbl and filter_lbl.lower() != "all" else ""
                 self._set_status(
-                    f"Finished set detected: {len(qids)} QIDs{inc_part} — Find Cards ▾ → Convert Set to Study Deck!",
+                    f"Finished set detected: {len(qids)} QIDs{inc_part}{filter_note} — Find Cards ▾ → Convert Set to Study Deck!",
                     "ok",
                 )
 
@@ -1182,8 +1190,8 @@ class UWorldBrowserDock(QDockWidget):
             label = STEP_LABELS[step]
             cnt = counts[step]
             star = "★ " if step == active_exam else ""
-            action = QAction(f"{star}Create {label} Test  ({cnt} missed)", menu)
-            action.triggered.connect(lambda _checked=False, s=step: self.create_test_for_step(s))
+            action = QAction(f"{star}Create {label} Test…  ({cnt} missed)", menu)
+            action.triggered.connect(lambda _checked=False, s=step: self.open_create_test_dialog(s))
             menu.addAction(action)
 
         menu.addSeparator()
@@ -1244,19 +1252,61 @@ class UWorldBrowserDock(QDockWidget):
         self._set_status("Cleared missed session QIDs.", "ok")
         tooltip("Cleared missed session QIDs")
 
-    def create_test_for_step(self, step: str) -> None:
+    def open_create_test_dialog(self, step: str) -> None:
+        """Open the customizable UWorld Create Test dialog mirroring every Custom-mode option."""
+        def _launch(payload: dict[str, object]) -> None:
+            chosen_step = str(payload.get("step", step))
+            if payload.get("save_defaults") and self._on_save_create_test_defaults is not None:
+                self._on_save_create_test_defaults(
+                    {
+                        "create_test_mode": str(payload.get("test_mode", "tutor")),
+                        "create_test_timing": str(payload.get("timing_mode", "untimed")),
+                        "create_test_review_track": str(payload.get("review_track", "keep")),
+                        "create_test_max_qids": int(payload.get("max_qids", 40)),  # type: ignore[arg-type]
+                        "auto_click_generate_test": bool(payload.get("auto_generate", True)),
+                    }
+                )
+            self.create_test_for_step(
+                chosen_step,
+                override_qids=list(payload.get("qids") or []),  # type: ignore[arg-type]
+                override_total=int(payload.get("total", 0)),  # type: ignore[arg-type]
+                override_mode=str(payload.get("test_mode", "tutor")),
+                override_timing=str(payload.get("timing_mode", "untimed")),
+                override_review_track=str(payload.get("review_track", "keep")),
+                override_auto_generate=bool(payload.get("auto_generate", True)),
+            )
+
+        dialog = CreateTestDialog(
+            parent=self,
+            config=self._get_config(),
+            step=step,
+            get_qids_for_step=self._tracker.get_qids,
+            on_launch=_launch,
+        )
+        dialog.exec()
+
+    def create_test_for_step(
+        self,
+        step: str,
+        override_qids: list[str] | None = None,
+        override_total: int | None = None,
+        override_mode: str | None = None,
+        override_timing: str | None = None,
+        override_review_track: str | None = None,
+        override_auto_generate: bool | None = None,
+    ) -> None:
         """Start a persistent multi-page job that generates a Step 1/2/3 UWorld test automatically."""
         label = STEP_LABELS.get(step, step)
         cfg = self._get_config()
         max_size = int(cfg.get("create_test_max_qids", 40))
-        block = self._tracker.get_block(step, max_size=max_size)
+        block = list(override_qids) if override_qids is not None else self._tracker.get_block(step, max_size=max_size)
         if not block:
             tooltip(f"No missed {label} cards yet — press Again on a tagged card first.")
             self._set_status(f"No missed {label} QIDs recorded yet this session.", "ok")
             return
 
-        total = len(self._tracker.get_qids(step))
-        QApplication.clipboard().setText(", ".join(block))
+        total = int(override_total) if override_total else len(self._tracker.get_qids(step))
+        QApplication.clipboard().setText(",".join(block))
         if self._web_view is None:
             tooltip(f"Copied {len(block)} {label} QIDs — paste into UWorld Create Test")
             return
@@ -1277,9 +1327,10 @@ class UWorldBrowserDock(QDockWidget):
             "qids": block,
             "skipped_qids": [],
             "total": total,
-            "test_mode": str(cfg.get("create_test_mode", "tutor")),
-            "timing_mode": str(cfg.get("create_test_timing", "untimed")),
-            "auto_generate": bool(cfg.get("auto_click_generate_test", True)),
+            "test_mode": override_mode if override_mode is not None else str(cfg.get("create_test_mode", "tutor")),
+            "timing_mode": override_timing if override_timing is not None else str(cfg.get("create_test_timing", "untimed")),
+            "review_track": override_review_track if override_review_track is not None else str(cfg.get("create_test_review_track", "keep")),
+            "auto_generate": override_auto_generate if override_auto_generate is not None else bool(cfg.get("auto_click_generate_test", True)),
             "qids_filled": False,
             "awaiting_confirmation": False,
             "confirm_ticks": 0,
@@ -1335,6 +1386,7 @@ class UWorldBrowserDock(QDockWidget):
             step=str(job["step"]),
             test_mode=str(job["test_mode"]),
             timing_mode=str(job["timing_mode"]),
+            review_track=str(job.get("review_track", "keep")),
             auto_generate=bool(job["auto_generate"]),
             qids_already_filled=bool(job["qids_filled"]),
             awaiting_confirmation=bool(job["awaiting_confirmation"]),
