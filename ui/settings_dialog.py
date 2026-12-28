@@ -1,0 +1,436 @@
+"""Modern card-based Settings dialog matching Anki's light/dark theme."""
+
+from __future__ import annotations
+
+from typing import Callable
+
+from aqt.qt import (
+    QCheckBox,
+    QComboBox,
+    QDialog,
+    QDoubleSpinBox,
+    QFormLayout,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QPlainTextEdit,
+    QPushButton,
+    QScrollArea,
+    QSpinBox,
+    Qt,
+    QVBoxLayout,
+    QWidget,
+)
+from aqt.utils import showInfo, showWarning
+
+from ..core.credential_store import (
+    backend_name,
+    clear_credentials,
+    is_keychain_available,
+    load_credentials,
+    save_credentials,
+)
+from ..core.url_utils import (
+    DEFAULT_MEDICAL_LIBRARY_URL,
+    DEFAULT_UWORLD_HOME_URL,
+    format_bookmarks_text,
+    parse_bookmarks,
+    parse_bookmarks_text,
+)
+from .theme import build_settings_qss, get_tokens
+
+
+def _make_card(parent: QWidget, title: str, subtitle: str = "") -> tuple[QFrame, QVBoxLayout]:
+    card = QFrame(parent)
+    card.setProperty("class", "uwlib_card")
+    layout = QVBoxLayout(card)
+    layout.setContentsMargins(16, 14, 16, 14)
+    layout.setSpacing(10)
+
+    heading = QLabel(title, card)
+    heading.setProperty("class", "uwlib_section_title")
+    layout.addWidget(heading)
+
+    if subtitle:
+        sub = QLabel(subtitle, card)
+        sub.setProperty("class", "uwlib_helper")
+        sub.setWordWrap(True)
+        layout.addWidget(sub)
+
+    return card, layout
+
+
+class SettingsDialog(QDialog):
+    """Sleek modern settings window accessible via Tools → Study Hub or the ⚙ button."""
+
+    def __init__(
+        self,
+        parent: QWidget,
+        config: dict,
+        on_save: Callable[[dict], None],
+    ) -> None:
+        super().__init__(parent)
+        self.setObjectName("uwlib_settings_dialog")
+        self.setWindowTitle("Study Hub for UWorld (Unofficial) — Settings")
+        self.resize(560, 620)
+
+        self._config = dict(config)
+        self._on_save = on_save
+        self.setStyleSheet(build_settings_qss(get_tokens(parent)))
+        self._build_ui()
+
+    def _build_ui(self) -> None:
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(16, 16, 16, 14)
+        outer.setSpacing(12)
+
+        # Header
+        header_title = QLabel("Study Hub for UWorld (Unofficial)", self)
+        header_title.setStyleSheet("font-size: 17px; font-weight: 700;")
+        outer.addWidget(header_title)
+
+        header_sub = QLabel(
+            "Independent community add-on — not affiliated with UWorld or Ankitects. Configure layout, automation, and saved login.", self
+        )
+        header_sub.setProperty("class", "uwlib_helper")
+        outer.addWidget(header_sub)
+
+        # Scrollable cards area
+        scroll = QScrollArea(self)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setStyleSheet("QScrollArea { background: transparent; }")
+
+        body = QWidget(scroll)
+        body.setStyleSheet("background: transparent;")
+        cards = QVBoxLayout(body)
+        cards.setContentsMargins(0, 0, 4, 0)
+        cards.setSpacing(12)
+
+        # Card 1: Browser & Layout
+        browser_card, browser_layout = _make_card(
+            body, "Browser & Layout", "Controls how UWorld sits inside your Anki window."
+        )
+        form = QFormLayout()
+        form.setSpacing(9)
+
+        self._home_url = QLineEdit(str(self._config.get("uworld_home_url", DEFAULT_UWORLD_HOME_URL)))
+        self._home_url.setPlaceholderText(DEFAULT_UWORLD_HOME_URL)
+        form.addRow("UWorld start URL:", self._home_url)
+
+        self._study_exam = QComboBox()
+        self._study_exam.addItem("Ask me on open", "")
+        self._study_exam.addItem("Step 1", "step1")
+        self._study_exam.addItem("Step 2 CK", "step2")
+        self._study_exam.addItem("Step 3", "step3")
+        exam_idx = self._study_exam.findData(str(self._config.get("study_exam", "")).lower())
+        self._study_exam.setCurrentIndex(exam_idx if exam_idx >= 0 else 0)
+        form.addRow("Studying for:", self._study_exam)
+
+        self._library_url = QLineEdit(
+            str(self._config.get("uworld_medical_library_url", DEFAULT_MEDICAL_LIBRARY_URL))
+        )
+        self._library_url.setPlaceholderText("Auto-learned once you open Medical Library inside UWorld")
+        form.addRow("Medical Library URL:", self._library_url)
+
+        self._default_layout = QComboBox()
+        self._default_layout.addItem("Inside Anki window (recommended)", "docked")
+        self._default_layout.addItem("Pop-out floating window", "floating")
+        current_mode = str(self._config.get("default_layout", "docked")).lower()
+        if current_mode == "split":
+            current_mode = "floating"
+        idx = self._default_layout.findData(current_mode)
+        self._default_layout.setCurrentIndex(idx if idx >= 0 else 0)
+        form.addRow("Default layout:", self._default_layout)
+
+        size_row = QHBoxLayout()
+        self._width_ratio = QSpinBox()
+        self._width_ratio.setRange(35, 75)
+        self._width_ratio.setSuffix("%")
+        raw_ratio = self._config.get("dock_width_ratio", 0.55)
+        self._width_ratio.setValue(int(round(float(raw_ratio) * 100)))
+        size_row.addWidget(self._width_ratio)
+
+        zoom_lbl = QLabel("Zoom:", browser_card)
+        zoom_lbl.setProperty("class", "uwlib_field_label")
+        size_row.addSpacing(12)
+        size_row.addWidget(zoom_lbl)
+
+        self._browser_zoom = QDoubleSpinBox()
+        self._browser_zoom.setRange(0.5, 2.0)
+        self._browser_zoom.setSingleStep(0.05)
+        self._browser_zoom.setDecimals(2)
+        self._browser_zoom.setValue(float(self._config.get("browser_zoom", 0.75)))
+        size_row.addWidget(self._browser_zoom)
+        size_row.addStretch(1)
+        form.addRow("Pane width:", size_row)
+
+        self._use_compat_ua = QCheckBox("Use compatible Chrome User-Agent (avoids browser warning)")
+        self._use_compat_ua.setChecked(bool(self._config.get("use_compatible_user_agent", True)))
+        form.addRow(self._use_compat_ua)
+
+        self._custom_ua = QLineEdit(str(self._config.get("custom_user_agent", "")))
+        self._custom_ua.setPlaceholderText("Optional User-Agent override (blank = auto)")
+        form.addRow("Custom UA:", self._custom_ua)
+
+        self._url_template = QLineEdit(str(self._config.get("uworld_library_url_template", "")))
+        self._url_template.setPlaceholderText("Optional custom search URL (blank = live in-app search)")
+        form.addRow("Search template:", self._url_template)
+
+        browser_layout.addLayout(form)
+        cards.addWidget(browser_card)
+
+        # Card 2: Smart Automation
+        auto_card, auto_layout = _make_card(
+            body, "Smart Automation", "Streamline studying between Anki flashcards and UWorld."
+        )
+        self._auto_open_library = QCheckBox("Automatically open Medical Library after signing in")
+        self._auto_open_library.setChecked(bool(self._config.get("auto_open_library_after_login", True)))
+        auto_layout.addWidget(self._auto_open_library)
+
+        self._auto_collapse = QCheckBox("Auto-close UWorld's left navigation sidebars")
+        self._auto_collapse.setChecked(bool(self._config.get("auto_collapse_uworld_sidebars", True)))
+        auto_layout.addWidget(self._auto_collapse)
+
+        self._auto_hide_figures = QCheckBox("Auto-collapse right FIGURES / TABLES panel (toggle with Figures)")
+        self._auto_hide_figures.setChecked(bool(self._config.get("auto_hide_figures_panel", True)))
+        auto_layout.addWidget(self._auto_hide_figures)
+
+        self._auto_search = QCheckBox("Auto-search UWorld when highlighting text on an Anki card")
+        self._auto_search.setChecked(bool(self._config.get("auto_search_on_highlight", True)))
+        auto_layout.addWidget(self._auto_search)
+
+        self._show_qids = QCheckBox("Show UWorld QID badges parsed from card tags")
+        self._show_qids.setChecked(bool(self._config.get("show_qid_badges", True)))
+        auto_layout.addWidget(self._show_qids)
+        cards.addWidget(auto_card)
+
+        # Card 2b: Create Test (Missed Session QIDs)
+        test_card, test_layout = _make_card(
+            body,
+            "Create Test from Missed Cards",
+            "Press Again on tagged cards to build separate Step 1, Step 2, and Step 3 QBank blocks.",
+        )
+        test_form = QFormLayout()
+        test_form.setSpacing(8)
+
+        mode_row = QHBoxLayout()
+        self._test_mode = QComboBox()
+        self._test_mode.addItem("Tutor", "tutor")
+        self._test_mode.addItem("Regular", "regular")
+        self._test_mode.addItem("Leave as-is", "keep")
+        m_idx = self._test_mode.findData(str(self._config.get("create_test_mode", "tutor")).lower())
+        self._test_mode.setCurrentIndex(m_idx if m_idx >= 0 else 0)
+        mode_row.addWidget(self._test_mode)
+
+        timing_lbl = QLabel("Timing:", test_card)
+        timing_lbl.setProperty("class", "uwlib_field_label")
+        mode_row.addSpacing(10)
+        mode_row.addWidget(timing_lbl)
+
+        self._test_timing = QComboBox()
+        self._test_timing.addItem("Untimed", "untimed")
+        self._test_timing.addItem("Timed", "timed")
+        self._test_timing.addItem("Leave as-is", "keep")
+        t_idx = self._test_timing.findData(str(self._config.get("create_test_timing", "untimed")).lower())
+        self._test_timing.setCurrentIndex(t_idx if t_idx >= 0 else 0)
+        mode_row.addWidget(self._test_timing)
+        mode_row.addStretch(1)
+        test_form.addRow("Default mode:", mode_row)
+
+        opts_row = QHBoxLayout()
+        self._max_qids = QSpinBox()
+        self._max_qids.setRange(1, 40)
+        self._max_qids.setValue(int(self._config.get("create_test_max_qids", 40)))
+        opts_row.addWidget(self._max_qids)
+
+        unassigned_lbl = QLabel("Generic QID tags:", test_card)
+        unassigned_lbl.setProperty("class", "uwlib_field_label")
+        opts_row.addSpacing(10)
+        opts_row.addWidget(unassigned_lbl)
+
+        self._unassigned_step = QComboBox()
+        self._unassigned_step.addItem("Ignore", "")
+        self._unassigned_step.addItem("Step 1", "step1")
+        self._unassigned_step.addItem("Step 2", "step2")
+        self._unassigned_step.addItem("Step 3", "step3")
+        u_idx = self._unassigned_step.findData(str(self._config.get("unassigned_qid_step", "")).lower())
+        self._unassigned_step.setCurrentIndex(u_idx if u_idx >= 0 else 0)
+        opts_row.addWidget(self._unassigned_step)
+        opts_row.addStretch(1)
+        test_form.addRow("Max QIDs / block:", opts_row)
+
+        self._auto_generate = QCheckBox("Automatically click “Generate Test” after filling QIDs")
+        self._auto_generate.setChecked(bool(self._config.get("auto_click_generate_test", True)))
+        test_form.addRow(self._auto_generate)
+
+        raw_ct_urls = self._config.get("create_test_urls", {})
+        ct_urls = raw_ct_urls if isinstance(raw_ct_urls, dict) else {}
+        self._ct_url_step1 = QLineEdit(str(ct_urls.get("step1", "")))
+        self._ct_url_step1.setPlaceholderText("Pin via Create Test ▾ → Pin Create Test Page…")
+        test_form.addRow("Step 1 Create URL:", self._ct_url_step1)
+
+        self._ct_url_step2 = QLineEdit(str(ct_urls.get("step2", "")))
+        self._ct_url_step2.setPlaceholderText("Pin via Create Test ▾ → Pin Create Test Page…")
+        test_form.addRow("Step 2 Create URL:", self._ct_url_step2)
+
+        self._ct_url_step3 = QLineEdit(str(ct_urls.get("step3", "")))
+        self._ct_url_step3.setPlaceholderText("Pin via Create Test ▾ → Pin Create Test Page…")
+        test_form.addRow("Step 3 Create URL:", self._ct_url_step3)
+
+        test_layout.addLayout(test_form)
+        cards.addWidget(test_card)
+
+        # Card 3: Saved Login (OS Keychain)
+        login_card, login_layout = _make_card(
+            body,
+            f"Saved UWorld Login ({backend_name()})",
+            "Encrypted in your OS keychain — never written to config.json. Autofills only on https://*.uworld.com.",
+        )
+        login_form = QFormLayout()
+        login_form.setSpacing(8)
+
+        self._auto_fill_login = QCheckBox("Auto-fill username & password on login page")
+        self._auto_fill_login.setChecked(bool(self._config.get("auto_fill_login", True)))
+        login_form.addRow(self._auto_fill_login)
+
+        existing = load_credentials()
+        self._login_user = QLineEdit(existing[0] if existing else "")
+        self._login_user.setPlaceholderText("UWorld email / username")
+        login_form.addRow("Email:", self._login_user)
+
+        self._login_pass = QLineEdit()
+        self._login_pass.setEchoMode(QLineEdit.EchoMode.Password)
+        self._login_pass.setPlaceholderText(
+            "•••••••• (saved — leave blank to keep)" if existing else "Enter UWorld password"
+        )
+        login_form.addRow("Password:", self._login_pass)
+
+        login_btn_row = QHBoxLayout()
+        self._login_status = QLabel(
+            "● Saved in encrypted keychain" if existing else "○ Not saved yet", login_card
+        )
+        self._login_status.setProperty("class", "uwlib_helper")
+        login_btn_row.addWidget(self._login_status, stretch=1)
+
+        save_login_btn = QPushButton("Save Login", login_card)
+        save_login_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        save_login_btn.clicked.connect(self._save_keychain_login)
+        login_btn_row.addWidget(save_login_btn)
+
+        clear_login_btn = QPushButton("Clear", login_card)
+        clear_login_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        clear_login_btn.clicked.connect(self._clear_keychain_login)
+        login_btn_row.addWidget(clear_login_btn)
+        login_form.addRow(login_btn_row)
+
+        if not is_keychain_available():
+            warn = QLabel("No OS keychain backend detected. Install `keyring` or rely on saved cookies.")
+            warn.setStyleSheet("color: #f59e0b; font-size: 11px;")
+            login_form.addRow(warn)
+
+        login_layout.addLayout(login_form)
+        cards.addWidget(login_card)
+
+        # Card 4: Pinned Quick-Access Pages
+        bm_card, bm_layout = _make_card(
+            body,
+            "Pinned Quick-Access Pages",
+            "One per line: Label | https://...  (or click “Pin Medical Library” in the toolbar).",
+        )
+        self._bookmarks_edit = QPlainTextEdit(bm_card)
+        self._bookmarks_edit.setMaximumHeight(92)
+        self._bookmarks_edit.setPlaceholderText(
+            "UWorld Home | https://www.uworld.com/app/index.html"
+        )
+        self._bookmarks_edit.setPlainText(
+            format_bookmarks_text(parse_bookmarks(self._config.get("bookmarks", [])))
+        )
+        bm_layout.addWidget(self._bookmarks_edit)
+        cards.addWidget(bm_card)
+
+        cards.addStretch(1)
+        scroll.setWidget(body)
+        outer.addWidget(scroll, stretch=1)
+
+        # Footer buttons
+        footer = QHBoxLayout()
+        footer.addStretch(1)
+
+        cancel_btn = QPushButton("Cancel", self)
+        cancel_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        cancel_btn.clicked.connect(self.reject)
+        footer.addWidget(cancel_btn)
+
+        save_btn = QPushButton("Save Changes", self)
+        save_btn.setObjectName("uwlib_primary_btn")
+        save_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        save_btn.clicked.connect(self._save_and_close)
+        footer.addWidget(save_btn)
+
+        outer.addLayout(footer)
+
+    def _save_keychain_login(self) -> None:
+        user = self._login_user.text().strip()
+        pwd = self._login_pass.text()
+        if not pwd:
+            existing = load_credentials()
+            if existing:
+                pwd = existing[1]
+        ok, msg = save_credentials(user, pwd)
+        if ok:
+            self._login_pass.clear()
+            self._login_pass.setPlaceholderText("•••••••• (saved — leave blank to keep)")
+            self._login_status.setText("● Saved in encrypted keychain")
+            showInfo(msg)
+        else:
+            showWarning(msg)
+
+    def _clear_keychain_login(self) -> None:
+        ok, msg = clear_credentials()
+        if ok:
+            self._login_user.clear()
+            self._login_pass.clear()
+            self._login_pass.setPlaceholderText("Enter UWorld password")
+            self._login_status.setText("○ Not saved yet")
+            showInfo(msg)
+        else:
+            showWarning(msg)
+
+    def _save_and_close(self) -> None:
+        updated = dict(self._config)
+        updated.update(
+            {
+                "uworld_home_url": self._home_url.text().strip() or DEFAULT_UWORLD_HOME_URL,
+                "study_exam": str(self._study_exam.currentData() or ""),
+                "uworld_medical_library_url": (
+                    self._library_url.text().strip() or DEFAULT_MEDICAL_LIBRARY_URL
+                ),
+                "uworld_library_url_template": self._url_template.text().strip(),
+                "default_layout": str(self._default_layout.currentData() or "docked"),
+                "dock_width_ratio": round(self._width_ratio.value() / 100.0, 2),
+                "browser_zoom": round(self._browser_zoom.value(), 2),
+                "use_compatible_user_agent": self._use_compat_ua.isChecked(),
+                "custom_user_agent": self._custom_ua.text().strip(),
+                "show_qid_badges": self._show_qids.isChecked(),
+                "auto_collapse_uworld_sidebars": self._auto_collapse.isChecked(),
+                "auto_hide_figures_panel": self._auto_hide_figures.isChecked(),
+                "auto_search_on_highlight": self._auto_search.isChecked(),
+                "auto_open_library_after_login": self._auto_open_library.isChecked(),
+                "auto_fill_login": self._auto_fill_login.isChecked(),
+                "create_test_mode": str(self._test_mode.currentData() or "tutor"),
+                "create_test_timing": str(self._test_timing.currentData() or "untimed"),
+                "create_test_max_qids": self._max_qids.value(),
+                "auto_click_generate_test": self._auto_generate.isChecked(),
+                "unassigned_qid_step": str(self._unassigned_step.currentData() or ""),
+                "create_test_urls": {
+                    "step1": self._ct_url_step1.text().strip(),
+                    "step2": self._ct_url_step2.text().strip(),
+                    "step3": self._ct_url_step3.text().strip(),
+                },
+                "bookmarks": parse_bookmarks_text(self._bookmarks_edit.toPlainText()),
+            }
+        )
+        self._on_save(updated)
+        self.accept()

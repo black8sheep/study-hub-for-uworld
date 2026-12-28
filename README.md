@@ -1,0 +1,44 @@
+# Study Hub for UWorld (Unofficial) — Public Edition
+
+> **Disclaimer:** This is an independent, unofficial community add-on for Anki. It is **not affiliated with, endorsed by, or sponsored by UWorld or Ankitects Pty Ltd**. You must hold your own active, paid UWorld subscription to sign in. This add-on **does not include, redistribute, copy, screenshot, or save copyrighted UWorld images or content**.
+
+## Features
+
+- **Single-Window Docked Study Pane (`50% | 65% | Full`)**
+  - Docks cleanly inside Anki's main window with persistent login storage (`user_files/browser_profile`).
+  - Switch to **`Full`** after finishing flashcards for distraction-free QBank blocks (automatically switches zoom to **`100%`**, and restores your docked zoom when you exit).
+  - Compact toolbar: Back (`‹`), Forward (`›`), Reload (`↻`), Home (`⌂`), URL/search bar, `50% | 65% | Full`, Zoom (`−` `75%` `+`), **`⋯`** utility menu (`Close Left & Right Side Menus`, `Pin Medical Library`, `Open in Default Browser`, `Settings & Saved Login…`), and Hide (`×`).
+- **Reading & Layout Comfort (No Content Copying/Saving)**
+  - Auto-opens Medical Library after sign-in and collapses left/right side menus **only after UWorld finishes loading** (zero flickering).
+  - Fits UWorld's **Exhibit Display** modal cleanly inside narrow Anki panes using CSS (`object-fit: contain`) so diagrams remain readable while preserving UWorld's native zoom/pan controls.
+- **Built-in Find Cards from UWorld**
+  - Detects the active `Question Id` inside the test player so **`Find Cards #15864`** opens matching AnKing/Anki cards in Anki's Card Browser in one click.
+  - Use **`▾`** to look up all visited questions from the block or open the manual QID search dialog.
+- **Card → UWorld Workflow**
+  - Highlight any term (2–80 chars) on a flashcard to search UWorld's live Medical Library search bar.
+  - Track missed session QIDs separately for **Step 1**, **Step 2 CK**, and **Step 3**, and jump directly into **Create Test**.
+  - Optional encrypted login autofill via your OS keychain (**macOS Keychain** / Linux Secret Service / `keyring`) — passwords are never stored in `config.json`.
+
+## Install in Anki
+
+1. Download or build `dist/study_hub_uworld_public.ankiaddon`:
+   ```bash
+   python3 scripts/package_addon.py
+   ```
+2. Open **Anki → Tools → Add-ons → Install from file…**
+3. Select `dist/study_hub_uworld_public.ankiaddon` and restart Anki.
+
+## Keyboard Shortcuts
+
+- `Ctrl+Shift+U` — Show / hide the Study Hub pane
+- `Ctrl+Alt+U` — Search selected card text
+
+## Running Unit Tests
+
+```bash
+python3 -m unittest discover -s tests -t . -v
+```
+
+## License
+
+Licensed under the **GNU Affero General Public License v3.0 (AGPL-3.0-or-later)** — see [LICENSE](LICENSE).

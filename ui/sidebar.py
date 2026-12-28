@@ -1,0 +1,1672 @@
+"""Sleek, modern single-window Study Hub for UWorld (Unofficial) pane docked inside Anki."""
+
+from __future__ import annotations
+
+import html
+from pathlib import Path
+from typing import Callable
+
+from aqt.qt import (
+    QAction,
+    QApplication,
+    QDockWidget,
+    QHBoxLayout,
+    QInputDialog,
+    QLabel,
+    QLineEdit,
+    QMenu,
+    QProgressBar,
+    QPushButton,
+    Qt,
+    QTextBrowser,
+    QTimer,
+    QToolButton,
+    QUrl,
+    QVBoxLayout,
+    QWidget,
+)
+from aqt.utils import openLink, tooltip
+
+from ..core.credential_store import load_credentials
+from ..core.qid_parser import build_anki_qid_search, parse_qid_input
+from ..core.session_tracker import STEP_LABELS, STEPS, MissedSessionTracker, format_exam_summary
+from ..core.url_utils import (
+    DEFAULT_MEDICAL_LIBRARY_URL,
+    DEFAULT_UWORLD_HOME_URL,
+    DEFAULT_UWORLD_SEARCH_TEMPLATE,
+    compute_split_geometries,
+    default_browser_user_agent,
+    is_broken_placeholder_url,
+    is_live_library_url,
+    is_safe_web_url,
+    normalize_url_or_query,
+    parse_bookmarks,
+)
+from ..core.uworld_scripts import (
+    AUTO_COLLAPSE_SCRIPT_NAME,
+    COMPAT_SCRIPT_NAME,
+    build_auto_collapse_script,
+    build_auto_open_library_script,
+    build_compat_script,
+    build_create_test_script,
+    build_in_app_search_call,
+    build_login_autofill_script,
+    build_test_qid_detect_script,
+)
+from .find_cards_dialog import FindCardsDialog
+from .theme import build_sidebar_qss, get_tokens
+
+# Import QtWebEngine gracefully (supports both PyQt6 and PyQt5 Anki builds).
+_WEBENGINE_AVAILABLE = False
+try:
+    from PyQt6.QtWebEngineCore import (
+        QWebEnginePage,
+        QWebEngineProfile,
+        QWebEngineScript,
+        QWebEngineSettings,
+    )
+    from PyQt6.QtWebEngineWidgets import QWebEngineView
+
+    _WEBENGINE_AVAILABLE = True
+except ImportError:
+    try:
+        from PyQt5.QtWebEngineWidgets import (
+            QWebEnginePage,
+            QWebEngineProfile,
+            QWebEngineScript,
+            QWebEngineSettings,
+            QWebEngineView,
+        )
+
+        _WEBENGINE_AVAILABLE = True
+    except ImportError:
+        QWebEnginePage = None  # type: ignore[assignment,misc]
+        QWebEngineProfile = None  # type: ignore[assignment,misc]
+        QWebEngineScript = None  # type: ignore[assignment,misc]
+        QWebEngineSettings = None  # type: ignore[assignment,misc]
+        QWebEngineView = None  # type: ignore[assignment,misc]
+
+
+def _clamp_zoom(value: float) -> float:
+    return max(0.5, min(2.0, round(value, 2)))
+
+
+def _enable_web_setting(settings_obj: object, attr_name: str, value: bool) -> None:
+    """Safely enable a QWebEngineSettings flag across PyQt5 and PyQt6."""
+    if QWebEngineSettings is None:
+        return
+    enum_container = getattr(QWebEngineSettings, "WebAttribute", QWebEngineSettings)
+    flag = getattr(enum_container, attr_name, None)
+    if flag is not None:
+        try:
+            settings_obj.setAttribute(flag, value)  # type: ignore[attr-defined]
+        except Exception:
+            pass
+
+
+def _make_pill_group(parent: QWidget) -> tuple[QWidget, QHBoxLayout]:
+    group = QWidget(parent)
+    group.setObjectName("uwlib_pill_group")
+    layout = QHBoxLayout(group)
+    layout.setContentsMargins(2, 2, 2, 2)
+    layout.setSpacing(1)
+    return group, layout
+
+
+class _SafeWebEnginePage(QWebEnginePage if _WEBENGINE_AVAILABLE else object):  # type: ignore[misc]
+    """Keeps navigation and target=_blank links inside the same pane."""
+
+    def createWindow(self, _window_type):  # type: ignore[override]
+        return self
+
+
+class UWorldBrowserDock(QDockWidget):
+    """Modern, full-height Study Hub browser docked seamlessly inside Anki."""
+
+    def __init__(
+        self,
+        parent: QWidget,
+        get_config: Callable[[], dict],
+        profile_dir: Path,
+        on_open_settings: Callable[[], None],
+        on_zoom_changed: Callable[[float], None] | None = None,
+        on_bookmarks_changed: Callable[[list[dict[str, str]]], None] | None = None,
+        on_width_ratio_changed: Callable[[float], None] | None = None,
+        on_library_url_learned: Callable[[str], None] | None = None,
+        on_study_exam_changed: Callable[[str], None] | None = None,
+        on_create_test_url_pinned: Callable[[str, str], None] | None = None,
+        on_open_browser_search: Callable[[str], None] | None = None,
+        on_count_cards: Callable[[str], int | None] | None = None,
+        tracker: MissedSessionTracker | None = None,
+    ) -> None:
+        super().__init__("Study Hub", parent)
+        self.setObjectName("uwlib_sidebar_dock")
+        self.setAllowedAreas(
+            Qt.DockWidgetArea.LeftDockWidgetArea | Qt.DockWidgetArea.RightDockWidgetArea
+        )
+
+        self._main_window = parent
+        self._get_config = get_config
+        self._profile_dir = profile_dir
+        self._on_open_settings = on_open_settings
+        self._on_zoom_changed = on_zoom_changed
+        self._on_bookmarks_changed = on_bookmarks_changed
+        self._on_width_ratio_changed = on_width_ratio_changed
+        self._on_library_url_learned = on_library_url_learned
+        self._on_study_exam_changed = on_study_exam_changed
+        self._on_create_test_url_pinned = on_create_test_url_pinned
+        self._on_open_browser_search = on_open_browser_search
+        self._on_count_cards = on_count_cards
+        self._tracker = tracker if tracker is not None else MissedSessionTracker()
+
+        self._current_qids: list[str] = []
+        self._live_test_qid = ""
+        self._live_test_item = ""
+        self._live_test_step = ""
+        self._visited_test_qids: list[str] = []
+        self._browser_loaded_once = False
+        self._layout_applied_once = False
+        self._auto_opened_library_once = False
+        self._prompted_exam_once = False
+        self._is_loading = False
+        self._is_full_mode = False
+        self._last_collapse_url = ""
+        self._pending_test_job: dict[str, object] | None = None
+        self._test_job_timer = QTimer(self)
+        self._test_job_timer.setInterval(950)
+        self._test_job_timer.timeout.connect(self._tick_create_test_job)
+        self._test_qid_timer = QTimer(self)
+        self._test_qid_timer.setInterval(1200)
+        self._test_qid_timer.timeout.connect(self._poll_live_test_qid)
+        self._test_qid_in_flight = False
+        self._profile = None
+        self._web_view = None
+        self._zoom_factor = _clamp_zoom(float(get_config().get("browser_zoom", 0.75)))
+        self._pre_full_zoom = self._zoom_factor
+        self._width_ratio = float(get_config().get("dock_width_ratio", 0.55))
+        self._pre_full_ratio = self._width_ratio
+        self._empty_title_bar = QWidget(self)
+        self._tokens = get_tokens(parent)
+
+        self._build_ui()
+        self.apply_theme()
+        self.topLevelChanged.connect(self._on_top_level_changed)
+        self.setMinimumWidth(360)
+        self._sync_chrome_for_state()
+        self._update_width_pills()
+
+    def _build_ui(self) -> None:
+        self._root = QWidget(self)
+        self._root.setObjectName("uwlib_root")
+        root_layout = QVBoxLayout(self._root)
+        root_layout.setContentsMargins(0, 0, 0, 0)
+        root_layout.setSpacing(0)
+
+        # 1. Sleek single-row toolbar with grouped pills
+        toolbar_bar = QWidget(self._root)
+        toolbar_bar.setObjectName("uwlib_toolbar_bar")
+        toolbar = QHBoxLayout(toolbar_bar)
+        toolbar.setContentsMargins(8, 7, 8, 7)
+        toolbar.setSpacing(6)
+
+        # Grouped Navigation Pill
+        nav_group, nav_row = _make_pill_group(toolbar_bar)
+        self._back_btn = self._icon_btn("‹", "Back", self._go_back, nav_group)
+        self._fwd_btn = self._icon_btn("›", "Forward", self._go_forward, nav_group)
+        self._refresh_btn = self._icon_btn("↻", "Reload page", self._reload_page, nav_group)
+        self._home_btn = self._icon_btn("⌂", "UWorld Home", self.go_home, nav_group)
+        for btn in (self._back_btn, self._fwd_btn, self._refresh_btn, self._home_btn):
+            nav_row.addWidget(btn)
+        toolbar.addWidget(nav_group)
+
+        # Rounded Omnibar
+        self._url_bar = QLineEdit(toolbar_bar)
+        self._url_bar.setObjectName("uwlib_url_bar")
+        self._url_bar.setPlaceholderText("Search UWorld or paste URL…")
+        self._url_bar.setClearButtonEnabled(True)
+        self._url_bar.returnPressed.connect(self._on_address_submitted)
+        toolbar.addWidget(self._url_bar, stretch=1)
+
+        # Segmented Width Switcher Pill
+        width_group, width_row = _make_pill_group(toolbar_bar)
+        self._width_50_btn = QToolButton(width_group)
+        self._width_50_btn.setText("50%")
+        self._width_50_btn.setProperty("class", "uwlib_seg_btn")
+        self._width_50_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._width_50_btn.setToolTip("Set pane width to 50% of Anki")
+        self._width_50_btn.clicked.connect(lambda: self.set_dock_ratio(0.50, persist=True))
+        width_row.addWidget(self._width_50_btn)
+
+        self._width_65_btn = QToolButton(width_group)
+        self._width_65_btn.setText("65%")
+        self._width_65_btn.setProperty("class", "uwlib_seg_btn")
+        self._width_65_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._width_65_btn.setToolTip("Expand pane width to 65% of Anki")
+        self._width_65_btn.clicked.connect(lambda: self.set_dock_ratio(0.65, persist=True))
+        width_row.addWidget(self._width_65_btn)
+
+        self._width_full_btn = QToolButton(width_group)
+        self._width_full_btn.setText("Full")
+        self._width_full_btn.setProperty("class", "uwlib_seg_btn")
+        self._width_full_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._width_full_btn.setToolTip("Expand Study Hub full-screen for QBank blocks")
+        self._width_full_btn.clicked.connect(self.toggle_full_mode)
+        width_row.addWidget(self._width_full_btn)
+        toolbar.addWidget(width_group)
+
+        # Compact Zoom Pill
+        zoom_group, zoom_row = _make_pill_group(toolbar_bar)
+        self._zoom_out_btn = self._icon_btn(
+            "−", "Zoom out", lambda: self.set_zoom(self._zoom_factor - 0.1, persist=not self._is_full_mode), zoom_group
+        )
+        self._zoom_label = QLabel(f"{int(round(self._zoom_factor * 100))}%", zoom_group)
+        self._zoom_label.setObjectName("uwlib_zoom_label")
+        self._zoom_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._zoom_in_btn = self._icon_btn(
+            "+", "Zoom in", lambda: self.set_zoom(self._zoom_factor + 0.1, persist=not self._is_full_mode), zoom_group
+        )
+        zoom_row.addWidget(self._zoom_out_btn)
+        zoom_row.addWidget(self._zoom_label)
+        zoom_row.addWidget(self._zoom_in_btn)
+        toolbar.addWidget(zoom_group)
+
+        # Clean Utility Actions Pill (compact: More menu + Close)
+        util_group, util_row = _make_pill_group(toolbar_bar)
+        self._more_btn = self._icon_btn(
+            "⋯", "More actions (sidebars, pin page, browser, settings)", self._show_more_menu, util_group
+        )
+        self._close_btn = QToolButton(util_group)
+        self._close_btn.setText("×")
+        self._close_btn.setProperty("class", "uwlib_close_btn")
+        self._close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._close_btn.setToolTip("Hide Study Hub (Ctrl+Shift+U)")
+        self._close_btn.clicked.connect(self.hide)
+        util_row.addWidget(self._more_btn)
+        util_row.addWidget(self._close_btn)
+        toolbar.addWidget(util_group)
+
+        root_layout.addWidget(toolbar_bar)
+
+        # 2. Gradient hairline progress bar
+        self._progress = QProgressBar(self._root)
+        self._progress.setObjectName("uwlib_progress")
+        self._progress.setFixedHeight(2)
+        self._progress.setTextVisible(False)
+        self._progress.setRange(0, 100)
+        self._progress.hide()
+        root_layout.addWidget(self._progress)
+
+        # 3. Slim Bookmark Chip Strip
+        bookmark_bar = QWidget(self._root)
+        bookmark_bar.setObjectName("uwlib_bookmark_bar")
+        self._bookmarks_row = QHBoxLayout(bookmark_bar)
+        self._bookmarks_row.setContentsMargins(10, 5, 10, 5)
+        self._bookmarks_row.setSpacing(6)
+        root_layout.addWidget(bookmark_bar)
+        self.refresh_bookmarks()
+
+        # 4. Active Card QID Strip (hidden unless current card has UWorld QID tags)
+        self._qid_bar = QWidget(self._root)
+        self._qid_bar.setObjectName("uwlib_qid_bar")
+        qid_layout = QHBoxLayout(self._qid_bar)
+        qid_layout.setContentsMargins(12, 4, 10, 4)
+        qid_layout.setSpacing(8)
+        self._qid_label = QLabel(self._qid_bar)
+        self._qid_label.setObjectName("uwlib_qid_label")
+        self._qid_label.setWordWrap(True)
+        qid_layout.addWidget(self._qid_label, stretch=1)
+        self._copy_qid_btn = QPushButton("Copy QID", self._qid_bar)
+        self._copy_qid_btn.setObjectName("uwlib_qid_copy")
+        self._copy_qid_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._copy_qid_btn.clicked.connect(self._copy_qids)
+        qid_layout.addWidget(self._copy_qid_btn)
+        self._qid_bar.hide()
+        root_layout.addWidget(self._qid_bar)
+
+        # 5. Full-height embedded browser view
+        if _WEBENGINE_AVAILABLE:
+            self._profile_dir.mkdir(parents=True, exist_ok=True)
+            self._profile = QWebEngineProfile("uworld_library_profile", self)
+            self._profile.setPersistentStoragePath(str(self._profile_dir))
+            self._profile.setCachePath(str(self._profile_dir / "cache"))
+            try:
+                cookie_policy = QWebEngineProfile.PersistentCookiesPolicy.ForcePersistentCookies
+            except AttributeError:
+                cookie_policy = QWebEngineProfile.ForcePersistentCookies  # type: ignore[attr-defined]
+            self._profile.setPersistentCookiesPolicy(cookie_policy)
+
+            # Configure profile UA, scripts, and flags ONCE before creating the page/view.
+            self._apply_profile_settings()
+
+            self._web_view = QWebEngineView(self._root)
+            page = _SafeWebEnginePage(self._profile, self._web_view)
+            self._web_view.setPage(page)
+
+            self._apply_page_settings()
+            # Apply saved zoom immediately on initial open (not only after Settings save).
+            self._web_view.setZoomFactor(self._zoom_factor)
+
+            self._web_view.urlChanged.connect(self._on_url_changed)
+            self._web_view.loadStarted.connect(self._on_load_started)
+            self._web_view.loadProgress.connect(self._progress.setValue)
+            self._web_view.loadFinished.connect(self._on_load_finished)
+            root_layout.addWidget(self._web_view, stretch=1)
+        else:
+            fallback = QTextBrowser(self._root)
+            fallback.setOpenLinks(False)
+            fallback.anchorClicked.connect(lambda u: openLink(u.toString()))
+            home_url = html.escape(self._home_url(), quote=True)
+            fallback.setHtml(
+                f"""
+                <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+                            padding: 28px; line-height: 1.6;">
+                  <h2 style="margin:0 0 8px 0; font-size:18px;">Embedded Browser Unavailable</h2>
+                  <p style="color:#64748b; margin:0 0 14px 0;">
+                    Your current Anki Qt build does not include <code>QtWebEngineWidgets</code>,
+                    so UWorld cannot be rendered inside this pane.
+                  </p>
+                  <a href="{home_url}" style="color:#0284c7; font-weight:600; text-decoration:none;">
+                    Open UWorld in your default browser ↗
+                  </a>
+                </div>
+                """
+            )
+            root_layout.addWidget(fallback, stretch=1)
+
+        # 6. Sleek status footer with colored live dot
+        footer = QWidget(self._root)
+        footer.setObjectName("uwlib_footer")
+        footer_row = QHBoxLayout(footer)
+        footer_row.setContentsMargins(12, 4, 12, 4)
+        footer_row.setSpacing(6)
+
+        self._status_dot = QLabel("●", footer)
+        self._status_label = QLabel("", footer)
+        self._status_label.setObjectName("uwlib_status_text")
+        footer_row.addWidget(self._status_dot)
+        footer_row.addWidget(self._status_label, stretch=1)
+        root_layout.addWidget(footer)
+
+        self.refresh_missed_counts()
+        self._update_nav_buttons()
+        self.setWidget(self._root)
+
+    def _icon_btn(
+        self, label: str, tip: str, callback: Callable[[], None], parent: QWidget
+    ) -> QToolButton:
+        btn = QToolButton(parent)
+        btn.setText(label)
+        btn.setToolTip(tip)
+        btn.setProperty("class", "uwlib_icon_btn")
+        btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn.clicked.connect(callback)
+        return btn
+
+    def apply_theme(self) -> None:
+        """Apply cohesive light or dark styling matching Anki's current theme."""
+        self._tokens = get_tokens(self._main_window)
+        self._root.setStyleSheet(build_sidebar_qss(self._tokens))
+        self._update_width_pills()
+
+    def _set_status(self, message: str, state: str = "ok") -> None:
+        if not hasattr(self, "_status_dot") or not hasattr(self, "_status_label"):
+            return
+        color = {
+            "ok": self._tokens.status_ok,
+            "loading": self._tokens.status_loading,
+            "error": self._tokens.status_error,
+        }.get(state, self._tokens.text_muted)
+        self._status_dot.setStyleSheet(f"color: {color}; font-size: 9px;")
+        self._status_label.setText(message)
+
+    def _update_width_pills(self) -> None:
+        is_full = self._is_full_mode
+        is_50 = (not is_full) and abs(self._width_ratio - 0.50) < 0.04
+        is_65 = (not is_full) and abs(self._width_ratio - 0.65) < 0.04
+        self._width_full_btn.setText("Exit" if is_full else "Full")
+        self._width_full_btn.setToolTip(
+            "Exit full-screen mode and dock back inside Anki"
+            if is_full
+            else "Expand Study Hub full-screen for QBank blocks"
+        )
+        for btn, active in (
+            (self._width_50_btn, is_50),
+            (self._width_65_btn, is_65),
+            (self._width_full_btn, is_full),
+        ):
+            btn.setProperty("active", "true" if active else "false")
+            style = btn.style()
+            if style is not None:
+                style.unpolish(btn)
+                style.polish(btn)
+
+    def toggle_full_mode(self) -> None:
+        """Toggle distraction-free full-screen QBank mode inside Study Hub."""
+        self.set_full_mode(not self._is_full_mode)
+
+    def set_full_mode(self, enabled: bool) -> None:
+        """Expand Study Hub across the screen for QBank blocks, or dock back into Anki."""
+        if enabled:
+            if not self._is_full_mode:
+                self._pre_full_ratio = self._width_ratio
+                self._pre_full_zoom = self._zoom_factor
+            self._is_full_mode = True
+            self.set_zoom(1.0, persist=False)
+            self.setFloating(True)
+            self.show()
+            screen = self._main_window.screen() or QApplication.primaryScreen()
+            if screen is not None:
+                avail = screen.availableGeometry()
+                self.setGeometry(avail)
+            else:
+                self.showMaximized()
+            self.raise_()
+            self.activateWindow()
+            self._sync_chrome_for_state()
+            self._update_width_pills()
+            if self._live_test_qid:
+                self._set_status(
+                    f"Full-screen mode · Q #{self._live_test_qid} — click Find Cards for AnKing cards.",
+                    "ok",
+                )
+            else:
+                self._set_status("Full-screen mode — click Exit (or 50% / 65%) to return to Anki.", "ok")
+        else:
+            self._is_full_mode = False
+            self.set_dock_ratio(self._pre_full_ratio, persist=False)
+
+    # ------------------------------------------------------------------
+    # Public API
+    # ------------------------------------------------------------------
+    def apply_browser_settings(self) -> None:
+        """Apply theme, User-Agent compatibility, zoom, scripts, and WebEngine flags."""
+        self.apply_theme()
+        self._apply_profile_settings()
+        self._apply_page_settings()
+
+    def _apply_profile_settings(self) -> None:
+        cfg = self._get_config()
+        self.set_zoom(float(cfg.get("browser_zoom", 0.75)), persist=False)
+
+        if self._profile is None:
+            return
+        compat_enabled = bool(cfg.get("use_compatible_user_agent", True))
+        if compat_enabled:
+            custom_ua = str(cfg.get("custom_user_agent", "")).strip()
+            ua = custom_ua or default_browser_user_agent()
+            self._profile.setHttpUserAgent(ua)
+            self._install_profile_script(
+                COMPAT_SCRIPT_NAME, build_compat_script(ua), document_creation=True
+            )
+        else:
+            self._profile.setHttpUserAgent("")
+            self._remove_profile_script(COMPAT_SCRIPT_NAME)
+
+        auto_collapse = bool(cfg.get("auto_collapse_uworld_sidebars", True))
+        hide_figures = bool(cfg.get("auto_hide_figures_panel", True))
+        self._install_profile_script(
+            AUTO_COLLAPSE_SCRIPT_NAME,
+            build_auto_collapse_script(enabled=auto_collapse, hide_figures=hide_figures),
+            document_creation=False,
+        )
+
+        settings = self._profile.settings()
+        for attr in (
+            "JavascriptEnabled",
+            "LocalStorageEnabled",
+            "ScrollAnimatorEnabled",
+            "PdfViewerEnabled",
+            "PluginsEnabled",
+            "FullScreenSupportEnabled",
+            "DnsPrefetchEnabled",
+        ):
+            _enable_web_setting(settings, attr, True)
+
+    def _apply_page_settings(self) -> None:
+        if self._web_view is None:
+            return
+        page_settings = self._web_view.settings()
+        for attr in (
+            "JavascriptEnabled",
+            "LocalStorageEnabled",
+            "ScrollAnimatorEnabled",
+            "PdfViewerEnabled",
+            "PluginsEnabled",
+            "FullScreenSupportEnabled",
+        ):
+            _enable_web_setting(page_settings, attr, True)
+
+    def ensure_initial_layout(self) -> None:
+        """Apply the user's preferred layout (docked inside Anki by default) the first time shown."""
+        if self._layout_applied_once:
+            return
+        self._layout_applied_once = True
+        cfg = self._get_config()
+        mode = str(cfg.get("default_layout", "docked")).lower()
+        if mode in ("floating", "split"):
+            self.enter_split_layout()
+        else:
+            self.dock_into_anki()
+        QTimer.singleShot(150, self._maybe_prompt_study_exam)
+
+    def _maybe_prompt_study_exam(self) -> None:
+        """Ask the learner once which USMLE Step exam they are studying for."""
+        if self._prompted_exam_once:
+            return
+        self._prompted_exam_once = True
+        cfg = self._get_config()
+        if str(cfg.get("study_exam", "")).strip().lower() in STEPS:
+            return
+        options = [STEP_LABELS[s] for s in STEPS]
+        choice, ok = QInputDialog.getItem(
+            self,
+            "Choose Your UWorld Exam",
+            "Which exam are you studying for?",
+            options,
+            0,
+            False,
+        )
+        if not ok or choice not in options:
+            return
+        chosen_step = STEPS[options.index(choice)]
+        if self._on_study_exam_changed is not None:
+            self._on_study_exam_changed(chosen_step)
+        self.refresh_missed_counts()
+
+    def set_dock_ratio(self, ratio: float, persist: bool = False) -> None:
+        """Resize the docked UWorld pane inside the same Anki window."""
+        clamped = max(0.35, min(0.75, round(float(ratio), 2)))
+        leaving_full = self._is_full_mode
+        self._is_full_mode = False
+        self._width_ratio = clamped
+        self._pre_full_ratio = clamped
+        if leaving_full:
+            self.set_zoom(self._pre_full_zoom, persist=False)
+        self._update_width_pills()
+        if self.isFloating():
+            self.setFloating(False)
+            self._sync_chrome_for_state()
+        self._ensure_comfortable_anki_width()
+        self._apply_dock_width()
+        QTimer.singleShot(60, self._apply_dock_width)
+        if persist and self._on_width_ratio_changed is not None:
+            self._on_width_ratio_changed(clamped)
+
+    def _ensure_comfortable_anki_width(self) -> None:
+        """Gently widen Anki's single window if too narrow for flashcards + UWorld together."""
+        if self._main_window.isMaximized() or self._main_window.isFullScreen():
+            return
+        screen = self._main_window.screen() or QApplication.primaryScreen()
+        if screen is None:
+            return
+        avail = screen.availableGeometry()
+        desired_w = min(avail.width(), max(self._main_window.width(), 1280))
+        if desired_w > self._main_window.width():
+            geo = self._main_window.geometry()
+            new_x = max(avail.x(), min(geo.x(), avail.x() + avail.width() - desired_w))
+            self._main_window.setGeometry(new_x, geo.y(), desired_w, geo.height())
+
+    def enter_split_layout(self) -> None:
+        """Optional pop-out floating side-by-side mode (when default_layout is "floating" in Settings)."""
+        cfg = self._get_config()
+        ratio = float(cfg.get("dock_width_ratio", self._width_ratio))
+
+        screen = self._main_window.screen() or QApplication.primaryScreen()
+        if screen is None:
+            self.setFloating(True)
+            self.resize(900, 760)
+            self.show()
+            self.raise_()
+            self._sync_chrome_for_state()
+            return
+
+        avail = screen.availableGeometry()
+        anki_rect, uworld_rect = compute_split_geometries(
+            avail.x(), avail.y(), avail.width(), avail.height(), uworld_ratio=ratio, gap=8
+        )
+
+        self.setFloating(True)
+        self.show()
+        if self._main_window.isMaximized() or self._main_window.isFullScreen():
+            self._main_window.showNormal()
+        self._main_window.setGeometry(*anki_rect)
+        self.setGeometry(*uworld_rect)
+        self.raise_()
+        self._sync_chrome_for_state()
+
+    def dock_into_anki(self) -> None:
+        """Dock UWorld seamlessly inside Anki's main window at a comfortable readable width."""
+        self.setFloating(False)
+        self.show()
+        self._sync_chrome_for_state()
+        self._ensure_comfortable_anki_width()
+        self._apply_dock_width()
+        QTimer.singleShot(60, self._apply_dock_width)
+
+    def ensure_browser_loaded(self) -> None:
+        """Load the UWorld start URL lazily the first time the pane is opened."""
+        if not self._browser_loaded_once:
+            self._browser_loaded_once = True
+            self.go_home()
+
+    def navigate(self, url_or_query: str) -> bool:
+        """Navigate to a URL or trigger UWorld's in-app search bar for free-text queries."""
+        cfg = self._get_config()
+        template = str(cfg.get("uworld_library_url_template", DEFAULT_UWORLD_SEARCH_TEMPLATE))
+        target_url = normalize_url_or_query(url_or_query, search_template=template)
+
+        if not target_url:
+            return self.search_in_uworld_page(url_or_query.strip())
+
+        self._url_bar.setText(target_url)
+        if self._web_view is not None:
+            self._browser_loaded_once = True
+            self._web_view.setUrl(QUrl(target_url))
+        else:
+            openLink(target_url)
+        return True
+
+    def search_in_uworld_page(self, query: str) -> bool:
+        """Copy `query` and type/submit it directly into UWorld's live in-app search bar."""
+        clean = query.strip()
+        if not clean:
+            return False
+        QApplication.clipboard().setText(clean)
+        if self._web_view is None:
+            tooltip(f"Copied “{clean}” — paste into UWorld's search bar")
+            return False
+
+        self.ensure_browser_loaded()
+
+        def _on_result(result: object) -> None:
+            ok = isinstance(result, dict) and bool(result.get("ok"))
+            if ok:
+                tooltip(f"Searching UWorld for “{clean}”")
+                self._set_status(f"Searched for “{clean}”", "ok")
+            else:
+                tooltip(f"Copied “{clean}” — open Medical Library to search")
+
+        self._web_view.page().runJavaScript(build_in_app_search_call(clean), _on_result)
+        return True
+
+    def go_home(self) -> None:
+        self._cancel_create_test_job()
+        self.navigate(self._home_url())
+
+    def set_zoom(self, factor: float, persist: bool = False) -> None:
+        self._zoom_factor = _clamp_zoom(factor)
+        if hasattr(self, "_zoom_label"):
+            self._zoom_label.setText(f"{int(round(self._zoom_factor * 100))}%")
+        if self._web_view is not None:
+            self._web_view.setZoomFactor(self._zoom_factor)
+        if persist and self._on_zoom_changed is not None:
+            self._on_zoom_changed(self._zoom_factor)
+
+    def refresh_bookmarks(self) -> None:
+        """Rebuild the sleek, context-aware study action bar without overflowing narrow panes."""
+        while self._bookmarks_row.count():
+            item = self._bookmarks_row.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
+
+        cfg = self._get_config()
+        bookmarks = parse_bookmarks(cfg.get("bookmarks", []))
+        has_pinned_library = any(
+            "library" in bm["label"].lower() or is_live_library_url(bm["url"])
+            for bm in bookmarks
+        )
+        # Skip redundant "UWorld Home" chip since the ⌂ Home button is already in the toolbar.
+        non_home_bookmarks = [
+            bm for bm in bookmarks if bm["label"].strip().lower() != "uworld home"
+        ]
+        for bm in non_home_bookmarks[:3]:
+            label = bm["label"]
+            url = bm["url"]
+            btn = QPushButton(label)
+            btn.setProperty("class", "uwlib_chip")
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setToolTip(url)
+            btn.clicked.connect(lambda _checked=False, target=url: self.navigate(target))
+            self._bookmarks_row.addWidget(btn)
+
+        self._bookmarks_row.addStretch(1)
+
+        # Context-aware Figures toggle (visible on Medical Library pages only)
+        self._figures_btn = QPushButton("Figures")
+        self._figures_btn.setProperty("class", "uwlib_chip")
+        self._figures_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._figures_btn.setToolTip(
+            "Show or hide UWorld's right FIGURES / TABLES panel"
+        )
+        self._figures_btn.clicked.connect(self.toggle_figures_panel)
+        self._bookmarks_row.addWidget(self._figures_btn)
+        self._update_figures_btn_label(bool(cfg.get("auto_hide_figures_panel", True)))
+
+        # Unified Find Cards split pill ([Find Cards] [▾])
+        fc_group = QWidget(self._root)
+        fc_group.setObjectName("uwlib_split_pill")
+        fc_row = QHBoxLayout(fc_group)
+        fc_row.setContentsMargins(0, 0, 0, 0)
+        fc_row.setSpacing(0)
+
+        self._find_cards_btn = QPushButton("Find Cards", fc_group)
+        self._find_cards_btn.setObjectName("uwlib_split_left")
+        self._find_cards_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._find_cards_btn.setToolTip(
+            "Find AnKing cards matching the active UWorld question (or paste QIDs)"
+        )
+        self._find_cards_btn.clicked.connect(self._on_find_cards_clicked)
+        fc_row.addWidget(self._find_cards_btn)
+
+        self._find_cards_menu_btn = QPushButton("▾", fc_group)
+        self._find_cards_menu_btn.setObjectName("uwlib_split_right")
+        self._find_cards_menu_btn.setFixedWidth(22)
+        self._find_cards_menu_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._find_cards_menu_btn.setToolTip("Search current question, whole block, or paste QIDs")
+        self._find_cards_menu_btn.clicked.connect(self._show_find_cards_menu)
+        fc_row.addWidget(self._find_cards_menu_btn)
+        self._bookmarks_row.addWidget(fc_group)
+        self._update_find_cards_btn_label()
+
+        # Primary CTA: Create Test from missed cards
+        self._create_test_btn = QPushButton("Create Test ▾")
+        self._create_test_btn.setObjectName("uwlib_create_test_btn")
+        self._create_test_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._create_test_btn.setToolTip(
+            "Create a Step 1, Step 2, or Step 3 UWorld test from cards you missed this session"
+        )
+        self._create_test_btn.clicked.connect(self._show_create_test_menu)
+        self._bookmarks_row.addWidget(self._create_test_btn)
+
+        # Show "Pin Medical Library" prominently until pinned (always accessible in ⋯ menu too).
+        self._pin_library_btn = QPushButton("Pin Medical Library")
+        self._pin_library_btn.setObjectName("uwlib_pin_btn")
+        self._pin_library_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._pin_library_btn.setToolTip(
+            "Pin the current Medical Library page for quick access in future sessions"
+        )
+        self._pin_library_btn.clicked.connect(self._save_current_bookmark)
+        self._pin_library_btn.setVisible(not has_pinned_library)
+        self._bookmarks_row.addWidget(self._pin_library_btn)
+
+        self._sync_context_controls()
+        self.refresh_missed_counts()
+
+    def _sync_context_controls(self) -> None:
+        """Show Medical Library controls only when relevant to the current page."""
+        url_str = ""
+        if self._web_view is not None and not self._web_view.url().isEmpty():
+            url_str = self._web_view.url().toString()
+        in_library = is_live_library_url(url_str)
+        if hasattr(self, "_figures_btn"):
+            self._figures_btn.setVisible(in_library)
+
+    def _show_more_menu(self) -> None:
+        """Compact Arc-style utility menu for secondary actions."""
+        menu = QMenu(self)
+        menu.setObjectName("uwlib_create_test_menu")
+
+        collapse_action = QAction("◧  Close Left & Right Side Menus", menu)
+        collapse_action.setToolTip(
+            "Manually close UWorld's left navigation menus and right Figures/Tables panel"
+        )
+        collapse_action.triggered.connect(self.collapse_uworld_sidebars)
+        menu.addAction(collapse_action)
+
+        pin_action = QAction("Pin Medical Library", menu)
+        pin_action.triggered.connect(self._save_current_bookmark)
+        menu.addAction(pin_action)
+
+        ext_action = QAction("↗  Open in Default Browser", menu)
+        ext_action.triggered.connect(self._open_current_external)
+        menu.addAction(ext_action)
+
+        menu.addSeparator()
+        settings_action = QAction("⚙  Settings & Saved Login…", menu)
+        settings_action.triggered.connect(self._on_open_settings)
+        menu.addAction(settings_action)
+
+        pos = self._more_btn.mapToGlobal(self._more_btn.rect().bottomRight())
+        pos.setX(pos.x() - menu.sizeHint().width())
+        menu.exec(pos)
+
+    def _update_find_cards_btn_label(self) -> None:
+        if not hasattr(self, "_find_cards_btn"):
+            return
+        if self._live_test_qid:
+            self._find_cards_btn.setText(f"Find Cards #{self._live_test_qid}")
+            self._find_cards_btn.setToolTip(
+                f"One-click search Anki Browser for UWorld Question #{self._live_test_qid}"
+            )
+        else:
+            self._find_cards_btn.setText("Find Cards")
+            self._find_cards_btn.setToolTip(
+                "Find AnKing cards by UWorld Question ID (auto-detects live inside a UWorld test)"
+            )
+
+    def _on_find_cards_clicked(self) -> None:
+        """One-click search when inside a live UWorld question; otherwise open the Find Cards dialog."""
+        if self._live_test_qid:
+            query = build_anki_qid_search([self._live_test_qid], step="all")
+            self._run_anki_browser_search(query, label=f"#{self._live_test_qid}")
+            return
+        self.open_find_cards_dialog()
+
+    def _show_find_cards_menu(self) -> None:
+        menu = QMenu(self)
+        menu.setObjectName("uwlib_create_test_menu")
+
+        if self._live_test_qid:
+            cur_action = QAction(f"★ Find Cards for #{self._live_test_qid} (current question)", menu)
+            cur_action.triggered.connect(
+                lambda: self._run_anki_browser_search(
+                    build_anki_qid_search([self._live_test_qid], step="all"),
+                    label=f"#{self._live_test_qid}",
+                )
+            )
+            menu.addAction(cur_action)
+
+        visited_count = len(self._visited_test_qids)
+        block_action = QAction(f"Find Cards for Block ({visited_count} visited)…", menu)
+        block_action.setEnabled(visited_count > 0)
+        block_action.triggered.connect(
+            lambda: self.open_find_cards_dialog(initial_qids=list(self._visited_test_qids))
+        )
+        menu.addAction(block_action)
+
+        paste_action = QAction("Enter / Paste QIDs…", menu)
+        paste_action.triggered.connect(lambda: self.open_find_cards_dialog())
+        menu.addAction(paste_action)
+
+        if visited_count > 0:
+            menu.addSeparator()
+            clear_action = QAction("Clear Visited Question IDs", menu)
+            clear_action.triggered.connect(self._clear_visited_test_qids)
+            menu.addAction(clear_action)
+
+        pos = self._find_cards_menu_btn.mapToGlobal(self._find_cards_menu_btn.rect().bottomRight())
+        pos.setX(pos.x() - menu.sizeHint().width())
+        menu.exec(pos)
+
+    def _clear_visited_test_qids(self) -> None:
+        self._visited_test_qids.clear()
+        self._set_status("Cleared visited test Question IDs.", "ok")
+        tooltip("Cleared visited test Question IDs")
+
+    def open_find_cards_dialog(self, initial_qids: list[str] | None = None) -> None:
+        """Open the modern Find Cards dialog pre-filled with live/card/clipboard QIDs."""
+        qids = list(initial_qids) if initial_qids else []
+        if not qids and self._live_test_qid:
+            qids = [self._live_test_qid]
+        if not qids and self._current_qids:
+            qids = list(self._current_qids)
+        if not qids:
+            clip = QApplication.clipboard().text() or ""
+            qids = parse_qid_input(clip)[:40]
+
+        dialog = FindCardsDialog(
+            parent=self,
+            initial_qids=qids,
+            default_step="all",
+            count_cards=self._on_count_cards,
+            on_open_browser=lambda q: self._run_anki_browser_search(q),
+        )
+        dialog.exec()
+
+    def _run_anki_browser_search(self, query: str, label: str = "") -> None:
+        if not query:
+            return
+        if self._on_open_browser_search is not None:
+            self._on_open_browser_search(query)
+            count = self._on_count_cards(query) if self._on_count_cards is not None else None
+            if count is not None:
+                noun = "card" if count == 1 else "cards"
+                prefix = f"Q {label}: " if label else ""
+                self._set_status(f"{prefix}Opened {count} matching {noun} in Anki Browser.", "ok")
+            else:
+                self._set_status(f"Opened Anki Browser for {label or 'UWorld QID(s)'}.", "ok")
+        else:
+            QApplication.clipboard().setText(query)
+            tooltip("Copied Anki Browser search query")
+
+    def _update_test_qid_polling(self) -> None:
+        """Poll for the live Question ID only when inside UWorld's test player."""
+        if self._web_view is None:
+            self._test_qid_timer.stop()
+            return
+        url_str = self._web_view.url().toString().lower()
+        if "/testinterface/" in url_str:
+            if not self._test_qid_timer.isActive():
+                self._test_qid_timer.start()
+            self._poll_live_test_qid()
+        else:
+            self._test_qid_timer.stop()
+            if self._live_test_qid:
+                self._live_test_qid = ""
+                self._live_test_item = ""
+                self._live_test_step = ""
+                self._update_find_cards_btn_label()
+
+    def _poll_live_test_qid(self) -> None:
+        if self._web_view is None or not self.isVisible() or self._test_qid_in_flight:
+            return
+        url_str = self._web_view.url().toString().lower()
+        if "/testinterface/" not in url_str:
+            self._test_qid_timer.stop()
+            return
+        self._test_qid_in_flight = True
+
+        def _on_detected(result: object) -> None:
+            self._test_qid_in_flight = False
+            if not isinstance(result, dict) or not result.get("onTestPage"):
+                return
+            qid = str(result.get("qid") or "").strip()
+            item_num = result.get("itemNum")
+            item_total = result.get("itemTotal")
+            item_str = f"{item_num}/{item_total}" if item_num and item_total else ""
+            step = str(result.get("step") or "").strip()
+
+            changed = qid != self._live_test_qid or item_str != self._live_test_item
+            self._live_test_qid = qid
+            self._live_test_item = item_str
+            self._live_test_step = step
+            if qid and qid not in self._visited_test_qids:
+                self._visited_test_qids.append(qid)
+            if changed:
+                self._update_find_cards_btn_label()
+                if qid and self._pending_test_job is None:
+                    q_prefix = f"Q {item_str} · " if item_str else ""
+                    self._set_status(
+                        f"{q_prefix}#{qid} detected — click Find Cards for AnKing cards ({len(self._visited_test_qids)} visited).",
+                        "ok",
+                    )
+
+        self._web_view.page().runJavaScript(build_test_qid_detect_script(), _on_detected)
+
+    def _update_figures_btn_label(self, hidden: bool) -> None:
+        if hasattr(self, "_figures_btn"):
+            self._figures_btn.setText("Figures" if hidden else "Figures ✓")
+            self._figures_btn.setToolTip(
+                "Show UWorld's FIGURES / TABLES panel"
+                if hidden
+                else "Hide UWorld's FIGURES / TABLES panel"
+            )
+
+    def toggle_figures_panel(self) -> None:
+        """One-click toggle for UWorld's right FIGURES / TABLES sidebar."""
+        if self._web_view is None:
+            return
+        js = (
+            "typeof window.__uwlibToggleFigures === 'function' "
+            "? window.__uwlibToggleFigures() "
+            ": null"
+        )
+
+        def _on_toggled(result: object) -> None:
+            if isinstance(result, dict) and "galleryHidden" in result:
+                hidden = bool(result["galleryHidden"])
+                self._update_figures_btn_label(hidden)
+                self._set_status(
+                    "FIGURES / TABLES hidden." if hidden else "FIGURES / TABLES shown.", "ok"
+                )
+
+        self._web_view.page().runJavaScript(js, _on_toggled)
+
+    def refresh_missed_counts(self, added: dict[str, list[str]] | None = None) -> None:
+        """Update the Create Test pill badge and footer immediately when a card is missed."""
+        if not hasattr(self, "_create_test_btn"):
+            return
+        cfg = self._get_config()
+        active_exam = str(cfg.get("study_exam", "")).strip().lower()
+        counts = self._tracker.counts()
+        total = sum(counts.values())
+        self._create_test_btn.setText(f"Create Test ({total}) ▾" if total else "Create Test ▾")
+
+        if added is not None:
+            added_parts = [
+                f"+{len(added[s])} {STEP_LABELS[s]}" for s in STEPS if added.get(s)
+            ]
+            if added_parts:
+                summary = format_exam_summary(counts, active_exam)
+                self._set_status(f"Recorded {', '.join(added_parts)} · {summary}", "ok")
+            elif added.get("other"):
+                self._set_status(
+                    f"Missed QID {', '.join(added['other'])} (pick your Step exam to group it).",
+                    "ok",
+                )
+        elif self._pending_test_job is None:
+            self._set_status(format_exam_summary(counts, active_exam), "ok")
+
+    def _show_create_test_menu(self) -> None:
+        menu = QMenu(self)
+        menu.setObjectName("uwlib_create_test_menu")
+        counts = self._tracker.counts()
+        active_exam = str(self._get_config().get("study_exam", "")).strip().lower()
+
+        for step in STEPS:
+            label = STEP_LABELS[step]
+            cnt = counts[step]
+            star = "★ " if step == active_exam else ""
+            action = QAction(f"{star}Create {label} Test  ({cnt} missed)", menu)
+            action.triggered.connect(lambda _checked=False, s=step: self.create_test_for_step(s))
+            menu.addAction(action)
+
+        menu.addSeparator()
+        pin_menu = menu.addMenu("Pin Create Test Page…")
+        raw_urls = self._get_config().get("create_test_urls", {})
+        pinned_urls = raw_urls if isinstance(raw_urls, dict) else {}
+        for step in STEPS:
+            is_pinned = bool(str(pinned_urls.get(step, "")).strip())
+            prefix = "✓ " if is_pinned else ""
+            pin_action = QAction(f"{prefix}Pin current page for {STEP_LABELS[step]}", pin_menu)
+            pin_action.triggered.connect(lambda _checked=False, s=step: self.pin_create_test_url(s))
+            pin_menu.addAction(pin_action)
+
+        menu.addSeparator()
+        exam_menu = menu.addMenu("Studying For…")
+        for step in STEPS:
+            opt = QAction(STEP_LABELS[step], exam_menu)
+            opt.setCheckable(True)
+            opt.setChecked(step == active_exam)
+            opt.triggered.connect(lambda _checked=False, s=step: self._select_study_exam(s))
+            exam_menu.addAction(opt)
+
+        menu.addSeparator()
+        clear_action = QAction("Clear Missed Session", menu)
+        clear_action.setEnabled(self._tracker.total_step_count() > 0)
+        clear_action.triggered.connect(self._clear_missed_session)
+        menu.addAction(clear_action)
+
+        pos = self._create_test_btn.mapToGlobal(self._create_test_btn.rect().bottomRight())
+        pos.setX(pos.x() - menu.sizeHint().width())
+        menu.exec(pos)
+
+    def pin_create_test_url(self, step: str) -> None:
+        """Save the currently open UWorld page as the Create Test URL for Step 1 / 2 / 3."""
+        current_url = ""
+        if self._web_view is not None and not self._web_view.url().isEmpty():
+            current_url = self._web_view.url().toString().strip()
+        if not current_url:
+            current_url = self._url_bar.text().strip()
+        if not is_safe_web_url(current_url) or is_broken_placeholder_url(current_url):
+            tooltip("Open the UWorld Create Test page first, then pin it here.")
+            return
+        if self._on_create_test_url_pinned is not None:
+            self._on_create_test_url_pinned(step, current_url)
+        label = STEP_LABELS.get(step, step)
+        self._set_status(f"Pinned {label} Create Test page!", "ok")
+        tooltip(f"Pinned {label} Create Test page")
+
+    def _select_study_exam(self, step: str) -> None:
+        if self._on_study_exam_changed is not None:
+            self._on_study_exam_changed(step)
+        self.refresh_missed_counts()
+        tooltip(f"Active exam set to {STEP_LABELS.get(step, step)}")
+
+    def _clear_missed_session(self) -> None:
+        self._tracker.clear()
+        self.refresh_missed_counts()
+        self._set_status("Cleared missed session QIDs.", "ok")
+        tooltip("Cleared missed session QIDs")
+
+    def create_test_for_step(self, step: str) -> None:
+        """Start a persistent multi-page job that generates a Step 1/2/3 UWorld test automatically."""
+        label = STEP_LABELS.get(step, step)
+        cfg = self._get_config()
+        max_size = int(cfg.get("create_test_max_qids", 40))
+        block = self._tracker.get_block(step, max_size=max_size)
+        if not block:
+            tooltip(f"No missed {label} cards yet — press Again on a tagged card first.")
+            self._set_status(f"No missed {label} QIDs recorded yet this session.", "ok")
+            return
+
+        total = len(self._tracker.get_qids(step))
+        QApplication.clipboard().setText(", ".join(block))
+        if self._web_view is None:
+            tooltip(f"Copied {len(block)} {label} QIDs — paste into UWorld Create Test")
+            return
+
+        self.ensure_browser_loaded()
+        self._auto_opened_library_once = True  # Don't bounce back to Medical Library mid-job!
+
+        raw_urls = cfg.get("create_test_urls", {})
+        pinned_url = ""
+        if isinstance(raw_urls, dict):
+            candidate = str(raw_urls.get(step, "")).strip()
+            if is_safe_web_url(candidate) and not is_broken_placeholder_url(candidate):
+                pinned_url = candidate
+
+        self._pending_test_job = {
+            "step": step,
+            "label": label,
+            "qids": block,
+            "skipped_qids": [],
+            "total": total,
+            "test_mode": str(cfg.get("create_test_mode", "tutor")),
+            "timing_mode": str(cfg.get("create_test_timing", "untimed")),
+            "auto_generate": bool(cfg.get("auto_click_generate_test", True)),
+            "qids_filled": False,
+            "awaiting_confirmation": False,
+            "confirm_ticks": 0,
+            "removals": 0,
+            "attempts": 0,
+            "max_attempts": 14,
+            "last_detail": (
+                "Could not find Create Test fields"
+                if pinned_url
+                else f"Tip: pin the {label} Create Test page in Create Test ▾"
+            ),
+            "in_flight": False,
+        }
+        suffix = f" ({len(block)} of {total})" if total > len(block) else f" ({len(block)} QIDs)"
+        if pinned_url:
+            current = self._web_view.url().toString().strip()
+            if current.rstrip("/").lower() != pinned_url.rstrip("/").lower():
+                self._set_status(f"Opening pinned {label} Create Test page{suffix}…", "loading")
+                self._web_view.setUrl(QUrl(pinned_url))
+                self._test_job_timer.start()
+                return
+
+        self._set_status(f"Starting {label} test{suffix}…", "loading")
+        self._test_job_timer.start()
+        self._tick_create_test_job()
+
+    def _cancel_create_test_job(self) -> None:
+        self._test_job_timer.stop()
+        self._pending_test_job = None
+
+    def _tick_create_test_job(self) -> None:
+        job = self._pending_test_job
+        if not job or self._web_view is None:
+            self._cancel_create_test_job()
+            return
+        if job.get("in_flight"):
+            return
+
+        attempts = int(job["attempts"]) + 1  # type: ignore[arg-type]
+        job["attempts"] = attempts
+        label = str(job["label"])
+        qids = list(job["qids"])  # type: ignore[arg-type]
+
+        if attempts > int(job["max_attempts"]):  # type: ignore[arg-type]
+            reason = str(job.get("last_detail", "Could not finish automatically"))
+            self._cancel_create_test_job()
+            self._set_status(f"{reason} — {len(qids)} {label} QIDs copied.", "error")
+            return
+
+        job["in_flight"] = True
+        js = build_create_test_script(
+            qids=qids,
+            step=str(job["step"]),
+            test_mode=str(job["test_mode"]),
+            timing_mode=str(job["timing_mode"]),
+            auto_generate=bool(job["auto_generate"]),
+            qids_already_filled=bool(job["qids_filled"]),
+            awaiting_confirmation=bool(job["awaiting_confirmation"]),
+        )
+
+        def _on_step(result: object) -> None:
+            if self._pending_test_job is not job:
+                return
+            job["in_flight"] = False
+            if not isinstance(result, dict):
+                return
+            state = str(result.get("state", ""))
+            detail = str(result.get("detail", ""))
+            skipped = list(job.get("skipped_qids", []))  # type: ignore[arg-type]
+
+            if state == "invalid_qids":
+                bad = [str(x).strip() for x in result.get("badQids", []) if str(x).strip()]
+                bad_set = set(bad)
+                remaining = [q for q in qids if q not in bad_set]
+                for q in bad:
+                    if q not in skipped:
+                        skipped.append(q)
+                job["skipped_qids"] = skipped
+                job["removals"] = int(job.get("removals", 0)) + 1  # type: ignore[arg-type]
+
+                if not remaining or int(job["removals"]) > 3:  # type: ignore[arg-type]
+                    self._cancel_create_test_job()
+                    self._set_status(
+                        f"No active {label} QIDs left (skipped: {', '.join(skipped)}).", "error"
+                    )
+                    tooltip(f"All selected {label} QIDs were inactive or already used.")
+                    return
+
+                job["qids"] = remaining
+                job["qids_filled"] = False
+                job["awaiting_confirmation"] = False
+                job["confirm_ticks"] = 0
+                QApplication.clipboard().setText(",".join(remaining))
+                self._set_status(
+                    f"Skipped {len(bad)} inactive QID(s) — retrying with {len(remaining)} valid…",
+                    "loading",
+                )
+            elif state == "clicked_generate":
+                job["awaiting_confirmation"] = True
+                job["confirm_ticks"] = 0
+                self._set_status(f"Generating {label} test ({len(qids)} QIDs)…", "loading")
+            elif state == "confirming":
+                ticks = int(job.get("confirm_ticks", 0)) + 1  # type: ignore[arg-type]
+                job["confirm_ticks"] = ticks
+                if ticks >= 3:
+                    # No error dialog appeared after ~3 seconds; treat as succeeded.
+                    self._cancel_create_test_job()
+                    extra = f" (skipped {len(skipped)} inactive)" if skipped else ""
+                    self._set_status(
+                        f"Generated {label} test ({len(qids)} QIDs){extra} — click Full for full-screen mode!",
+                        "ok",
+                    )
+            elif state == "filled_and_generated":
+                self._cancel_create_test_job()
+                extra = f" (skipped {len(skipped)} inactive)" if skipped else ""
+                self._set_status(
+                    f"Generated {label} test ({len(qids)} QIDs){extra} — click Full for full-screen mode!",
+                    "ok",
+                )
+                tooltip(f"Generated {label} test ({len(qids)} QIDs){extra}")
+            elif state == "filled_paused":
+                self._cancel_create_test_job()
+                self._set_status(
+                    f"Filled {len(qids)} {label} QIDs — click Generate Test when ready.", "ok"
+                )
+            elif state == "filled_awaiting_generate":
+                job["qids_filled"] = True
+                self._set_status(f"Filled {len(qids)} {label} QIDs — clicking Generate Test…", "loading")
+            elif state == "leaving_library":
+                self._set_status(f"Leaving Medical Library for {label} QBank…", "loading")
+            elif state == "launching_qbank":
+                self._set_status(f"Launching {label} QBank…", "loading")
+            elif state == "opening_create_test":
+                self._set_status(f"Opening Create Test ({label})…", "loading")
+            elif state == "opening_custom_mode":
+                self._set_status(f"Selecting Custom / Question ID mode…", "loading")
+            elif state == "blocked":
+                self._cancel_create_test_job()
+                self._set_status(detail or "Could not create test.", "error")
+            elif detail:
+                job["last_detail"] = detail
+                self._set_status(detail, "loading")
+
+        self._web_view.page().runJavaScript(js, _on_step)
+
+    def set_card_qids(self, qids: list[str]) -> None:
+        self._current_qids = list(qids)
+        cfg = self._get_config()
+        if not cfg.get("show_qid_badges", True) or not qids:
+            self._qid_bar.hide()
+            return
+        formatted = "  ·  ".join(f"#{qid}" for qid in qids)
+        self._qid_label.setText(f"Card QIDs   {formatted}")
+        self._qid_bar.show()
+
+    def lookup_in_uworld(self, text: str) -> None:
+        """Copy the selected card text and search UWorld (custom URL template or live search box)."""
+        query = text.strip()
+        if not query:
+            return
+        self.ensure_browser_loaded()
+        self.navigate(query)
+
+    def collapse_uworld_sidebars(self) -> None:
+        """Manually trigger collapsing UWorld's sidebars and centering the content."""
+        if self._web_view is None:
+            return
+        js = (
+            "typeof window.__uwlibCollapseSidebars === 'function' "
+            "? window.__uwlibCollapseSidebars(true) "
+            ": { skipped: true }"
+        )
+
+        def _on_collapsed(result: object) -> None:
+            if not isinstance(result, dict):
+                self._set_status("Attempted to collapse sidebars.", "ok")
+                return
+            closed = []
+            if result.get("left"):
+                closed.append("Medical Library menu")
+            if result.get("inner"):
+                closed.append("inner sidebar")
+            if result.get("right"):
+                closed.append("Images")
+
+            if "galleryHidden" in result:
+                self._update_figures_btn_label(bool(result["galleryHidden"]))
+            if closed:
+                self._set_status(f"Closed {', '.join(closed)} — content centered.", "ok")
+            elif result.get("galleryHidden") is False:
+                self._set_status("FIGURES / TABLES panel shown.", "ok")
+            elif result.get("galleryHidden") is True and not (
+                result.get("leftOpenBefore") or result.get("innerOpenBefore")
+            ):
+                self._set_status("Sidebars closed & FIGURES/TABLES hidden.", "ok")
+            elif (
+                result.get("leftOpenBefore")
+                or result.get("innerOpenBefore")
+                or result.get("rightOpenBefore")
+            ):
+                missing = []
+                if result.get("leftOpenBefore"):
+                    missing.append(f"outer(btn={result.get('outerBtnFound')})")
+                if result.get("innerOpenBefore"):
+                    missing.append(f"inner(btn={result.get('leftBtnFound')})")
+                if result.get("rightOpenBefore"):
+                    missing.append("gallery")
+                self._set_status(f"Could not close: {', '.join(missing)}.", "error")
+            else:
+                self._set_status("Sidebars already closed — content centered.", "ok")
+
+        self._web_view.page().runJavaScript(js, _on_collapsed)
+
+    # ------------------------------------------------------------------
+    # Internal helpers & slots
+    # ------------------------------------------------------------------
+    def _install_profile_script(self, name: str, source: str, document_creation: bool) -> None:
+        """Insert or replace a named QWebEngineScript on the persistent browser profile."""
+        if self._profile is None or QWebEngineScript is None:
+            return
+        self._remove_profile_script(name)
+        script = QWebEngineScript()
+        script.setName(name)
+        script.setSourceCode(source)
+        try:
+            point = (
+                QWebEngineScript.InjectionPoint.DocumentCreation
+                if document_creation
+                else QWebEngineScript.InjectionPoint.DocumentReady
+            )
+            script.setInjectionPoint(point)
+            script.setWorldId(QWebEngineScript.ScriptWorldId.MainWorld)
+        except AttributeError:
+            point = (
+                QWebEngineScript.DocumentCreation  # type: ignore[attr-defined]
+                if document_creation
+                else QWebEngineScript.DocumentReady  # type: ignore[attr-defined]
+            )
+            script.setInjectionPoint(point)
+            script.setWorldId(QWebEngineScript.MainWorld)  # type: ignore[attr-defined]
+        script.setRunsOnSubFrames(True)
+        self._profile.scripts().insert(script)
+
+    def _remove_profile_script(self, name: str) -> None:
+        if self._profile is None:
+            return
+        scripts = self._profile.scripts()
+        if hasattr(scripts, "find"):
+            for existing in list(scripts.find(name)):
+                scripts.remove(existing)
+        elif hasattr(scripts, "findScript"):
+            existing = scripts.findScript(name)
+            if existing is not None and not existing.isNull():
+                scripts.remove(existing)
+
+    def _apply_dock_width(self) -> None:
+        if self.isFloating() or not self.isVisible():
+            return
+        total_w = max(800, self._main_window.width())
+        target_w = max(420, int(round(total_w * self._width_ratio)))
+        max_allowed = max(420, total_w - 360)
+        target_w = min(target_w, max_allowed)
+        resize_docks = getattr(self._main_window, "resizeDocks", None)
+        if callable(resize_docks):
+            try:
+                resize_docks([self], [target_w], Qt.Orientation.Horizontal)
+            except Exception:
+                pass
+
+    def _sync_chrome_for_state(self) -> None:
+        """Hide redundant OS dock title bar when docked or in Full mode."""
+        if self.isFloating() and not self._is_full_mode:
+            self.setTitleBarWidget(None)  # type: ignore[arg-type]
+        else:
+            self.setTitleBarWidget(self._empty_title_bar)
+
+    def showEvent(self, event) -> None:  # type: ignore[override]
+        super().showEvent(event)
+        self._update_test_qid_polling()
+
+    def hideEvent(self, event) -> None:  # type: ignore[override]
+        self._test_qid_timer.stop()
+        super().hideEvent(event)
+
+    def _on_top_level_changed(self, _floating: bool) -> None:
+        if not _floating and self._is_full_mode:
+            self._is_full_mode = False
+            self.set_zoom(self._pre_full_zoom, persist=False)
+            self._update_width_pills()
+        self._sync_chrome_for_state()
+
+    def _home_url(self) -> str:
+        cfg = self._get_config()
+        return str(cfg.get("uworld_home_url", DEFAULT_UWORLD_HOME_URL)).strip() or DEFAULT_UWORLD_HOME_URL
+
+    def _save_current_bookmark(self) -> None:
+        current_url = ""
+        if self._web_view is not None and not self._web_view.url().isEmpty():
+            current_url = self._web_view.url().toString().strip()
+        if not current_url:
+            current_url = self._url_bar.text().strip()
+        if not is_safe_web_url(current_url):
+            tooltip("Open the Medical Library first, then click Pin Medical Library")
+            return
+
+        label, ok = QInputDialog.getText(
+            self,
+            "Pin Medical Library",
+            "Button label for this Medical Library page:",
+            text="Medical Library",
+        )
+        if not ok or not label.strip():
+            return
+
+        cfg = self._get_config()
+        bookmarks = parse_bookmarks(cfg.get("bookmarks", []))
+        clean_label = label.strip()
+        bookmarks = [b for b in bookmarks if b["label"].lower() != clean_label.lower()]
+        bookmarks.append({"label": clean_label, "url": current_url})
+        if self._on_bookmarks_changed is not None:
+            self._on_bookmarks_changed(bookmarks)
+        self.refresh_bookmarks()
+        self._set_status(f"Pinned “{clean_label}” to quick bar.", "ok")
+        tooltip(f"Pinned “{clean_label}”")
+
+    def _on_address_submitted(self) -> None:
+        self.navigate(self._url_bar.text())
+
+    def _go_back(self) -> None:
+        if self._web_view is not None:
+            self._web_view.back()
+
+    def _go_forward(self) -> None:
+        if self._web_view is not None:
+            self._web_view.forward()
+
+    def _reload_page(self) -> None:
+        if self._web_view is not None:
+            self._web_view.reload()
+
+    def _on_url_changed(self, url: QUrl) -> None:
+        self._url_bar.setText(url.toString())
+        self._update_nav_buttons()
+        self._sync_context_controls()
+        self._maybe_open_medical_library()
+        self._update_test_qid_polling()
+
+    def _on_load_started(self) -> None:
+        self._is_loading = True
+        self._last_collapse_url = ""
+        self._progress.setValue(10)
+        self._progress.show()
+        self._set_status("Loading UWorld…", "loading")
+
+    def _on_load_finished(self, ok: bool) -> None:
+        self._is_loading = False
+        self._progress.hide()
+        self._update_nav_buttons()
+        if ok:
+            self._set_status("Connected — highlight text on a card to search instantly.", "ok")
+            self._maybe_autofill_login()
+            self._maybe_open_medical_library()
+            self._schedule_python_collapse()
+            self._update_test_qid_polling()
+        else:
+            self._set_status("Could not load page. Check connection or click ↗ for browser.", "error")
+
+    def _schedule_python_collapse(self) -> None:
+        """Ask JS's load-gated watcher to start once after page load finishes."""
+        if self._web_view is None or self._is_loading:
+            return
+        cfg = self._get_config()
+        if not cfg.get("auto_collapse_uworld_sidebars", True):
+            return
+        url_str = self._web_view.url().toString()
+        if not is_live_library_url(url_str) or url_str == self._last_collapse_url:
+            return
+        self._last_collapse_url = url_str
+        QTimer.singleShot(500, self._run_auto_collapse_tick)
+
+    def _run_auto_collapse_tick(self) -> None:
+        if self._web_view is None or self._is_loading or self._pending_test_job is not None:
+            return
+        if not is_live_library_url(self._web_view.url().toString()):
+            return
+        js = (
+            "typeof window.__uwlibCollapseSidebars === 'function' "
+            "? window.__uwlibCollapseSidebars(false) "
+            ": { skipped: true }"
+        )
+        self._web_view.page().runJavaScript(js)
+
+    def _saved_library_bookmark_url(self) -> str:
+        cfg = self._get_config()
+        configured = str(cfg.get("uworld_medical_library_url", "")).strip()
+        if is_live_library_url(configured):
+            return configured
+        for bm in parse_bookmarks(cfg.get("bookmarks", [])):
+            if "library" in bm["label"].lower() and is_live_library_url(bm["url"]):
+                return bm["url"]
+        return DEFAULT_MEDICAL_LIBRARY_URL
+
+    def _learn_library_url(self, url_str: str) -> None:
+        if not is_live_library_url(url_str):
+            return
+        cfg = self._get_config()
+        current_saved = str(cfg.get("uworld_medical_library_url", "")).strip()
+        if current_saved == url_str:
+            return
+        if self._on_library_url_learned is not None:
+            self._on_library_url_learned(url_str)
+
+    def _maybe_open_medical_library(self) -> None:
+        """Open the real UWorld Medical Library safely after signing in.
+
+        Never cold-redirects straight to a versioned `apps.uworld.com/.../articleslibrary/...`
+        URL before the UWorld portal initializes the session token.
+        """
+        if self._web_view is None or self._pending_test_job is not None:
+            return
+        cfg = self._get_config()
+        if not cfg.get("auto_open_library_after_login", True):
+            return
+
+        current_url = self._web_view.url()
+        if current_url.scheme().lower() != "https":
+            return
+        host = current_url.host().lower()
+        if host != "uworld.com" and not host.endswith(".uworld.com"):
+            return
+
+        url_str = current_url.toString()
+        # Never get stuck on the marketing ad page — bounce cleanly back to UWorld Home.
+        if is_broken_placeholder_url(url_str) or host == "medical.uworld.com":
+            self._web_view.setUrl(QUrl(self._home_url()))
+            self._set_status("Redirected from ad page to UWorld Home.", "ok")
+            return
+
+        # If user is already inside the real Medical Library, learn/refresh that live URL!
+        if is_live_library_url(url_str):
+            self._auto_opened_library_once = True
+            self._learn_library_url(url_str)
+            return
+
+        if self._auto_opened_library_once:
+            return
+
+        path_and_query = (
+            current_url.path() + " " + current_url.query() + " " + current_url.fragment()
+        ).lower()
+        if any(tok in path_and_query for tok in ("login", "signin", "sign-in", "auth", "sso", "oauth")):
+            return
+
+        # Only jump directly to a learned articleslibrary URL once already inside apps.uworld.com
+        # (so UWorld's session/course token is guaranteed to be initialized).
+        if host == "apps.uworld.com":
+            saved_url = self._saved_library_bookmark_url()
+            if saved_url and url_str.rstrip("/").lower() != saved_url.rstrip("/").lower():
+                self._auto_opened_library_once = True
+                self._web_view.setUrl(QUrl(saved_url))
+                return
+
+        def _on_auto_open(result: object) -> None:
+            if isinstance(result, dict) and result.get("opened"):
+                self._auto_opened_library_once = True
+
+        study_exam = str(cfg.get("study_exam", "")).strip().lower()
+        self._web_view.page().runJavaScript(
+            build_auto_open_library_script(study_exam=study_exam), _on_auto_open
+        )
+
+    def _maybe_autofill_login(self) -> None:
+        """Autofill UWorld login fields over HTTPS from the OS secure keychain (only when a password field exists)."""
+        if self._web_view is None:
+            return
+        cfg = self._get_config()
+        if not cfg.get("auto_fill_login", True):
+            return
+        current_url = self._web_view.url()
+        if current_url.scheme().lower() != "https":
+            return
+        host = current_url.host().lower()
+        if host != "uworld.com" and not host.endswith(".uworld.com"):
+            return
+        # Skip spawning the OS keychain CLI on non-login app pages.
+        if host == "apps.uworld.com" or "/subscriptions" in current_url.path().lower():
+            return
+
+        def _on_has_password(has_pw: object) -> None:
+            if not has_pw or self._web_view is None:
+                return
+            creds = load_credentials()
+            if creds is None:
+                return
+            username, password = creds
+            self._web_view.page().runJavaScript(build_login_autofill_script(username, password))
+
+        self._web_view.page().runJavaScript(
+            "Boolean(document.querySelector('input[type=\"password\"]'))", _on_has_password
+        )
+
+    def _update_nav_buttons(self) -> None:
+        if self._web_view is None:
+            self._back_btn.setEnabled(False)
+            self._fwd_btn.setEnabled(False)
+            self._refresh_btn.setEnabled(False)
+            return
+        history = self._web_view.history()
+        self._back_btn.setEnabled(history.canGoBack())
+        self._fwd_btn.setEnabled(history.canGoForward())
+        self._refresh_btn.setEnabled(True)
+
+    def _open_current_external(self) -> None:
+        if self._web_view is not None and not self._web_view.url().isEmpty():
+            openLink(self._web_view.url().toString())
+        else:
+            openLink(self._home_url())
+
+    def _copy_qids(self) -> None:
+        if not self._current_qids:
+            return
+        text = ", ".join(self._current_qids)
+        QApplication.clipboard().setText(text)
+        tooltip(f"Copied QID(s): {text}")
