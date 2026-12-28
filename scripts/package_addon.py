@@ -17,6 +17,7 @@ INCLUDE_FILES = [
     "config.md",
     "LICENSE",
     "README.md",
+    "TERMS.md",
 ]
 INCLUDE_DIRS = [
     "assets",

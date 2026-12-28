@@ -480,8 +480,17 @@ class SettingsDialog(QDialog):
         scroll.setWidget(body)
         outer.addWidget(scroll, stretch=1)
 
-        # Footer buttons
+        # Footer buttons + subtle Terms & Privacy link
         footer = QHBoxLayout()
+        terms_btn = QPushButton("Terms & Privacy", self)
+        terms_btn.setFlat(True)
+        terms_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        terms_btn.setStyleSheet("font-size: 11px; text-decoration: underline; border: none; background: transparent; padding: 4px 2px;")
+        terms_btn.setToolTip("View Terms of Use & Privacy Notice on GitHub")
+        terms_btn.clicked.connect(
+            lambda: openLink("https://github.com/black8sheep/study-hub-for-uworld/blob/main/TERMS.md")
+        )
+        footer.addWidget(terms_btn)
         footer.addStretch(1)
 
         cancel_btn = QPushButton("Cancel", self)

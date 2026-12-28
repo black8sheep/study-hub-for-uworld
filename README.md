@@ -60,6 +60,7 @@ python3 -m unittest discover -s tests -t . -v
 
 If this add-on helps your studying, feel free to support development on [Buy Me a Coffee](https://buymeacoffee.com/sleepblacksheep).
 
-## License
+## Terms, Privacy & License
 
-Licensed under the **GNU Affero General Public License v3.0 (AGPL-3.0-or-later)** — see [LICENSE](LICENSE).
+- Provided **"as is"** with no warranty — see [TERMS.md](TERMS.md) for the short Terms of Use & Privacy Notice.
+- Licensed under the **GNU Affero General Public License v3.0 (AGPL-3.0-or-later)** — see [LICENSE](LICENSE).
