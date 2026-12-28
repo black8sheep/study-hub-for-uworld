@@ -39,6 +39,12 @@
 python3 -m unittest discover -s tests -t . -v
 ```
 
+## More Free Study Games by black8sheep
+
+- [Sleep Black Sheep](https://sleepblacksheep.org/) — Daily psychiatry & neurology trivia
+- [Med Constellation](https://medconstellation.org/) — Daily medical syndrome game
+- [GramSlam](https://gramslam.org/) — Free medical web game
+
 ## Support
 
 If this add-on helps your studying, feel free to support development on [Buy Me a Coffee](https://buymeacoffee.com/sleepblacksheep).

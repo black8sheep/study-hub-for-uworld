@@ -29,6 +29,11 @@ from aqt.utils import openLink, showInfo, showWarning
 
 BUY_ME_A_COFFEE_URL = "https://buymeacoffee.com/sleepblacksheep"
 ICON_PATH = Path(__file__).resolve().parent.parent / "assets" / "black_sheep.png"
+WEB_GAMES: tuple[tuple[str, str, str], ...] = (
+    ("Sleep Black Sheep", "https://sleepblacksheep.org/", "Daily psychiatry & neurology trivia"),
+    ("Med Constellation", "https://medconstellation.org/", "Daily medical syndrome game"),
+    ("GramSlam", "https://gramslam.org/", "Medical web game"),
+)
 
 from ..core.credential_store import (
     backend_name,
@@ -392,6 +397,24 @@ class SettingsDialog(QDialog):
         )
         bm_layout.addWidget(self._bookmarks_edit)
         cards.addWidget(bm_card)
+
+        # Card 5: Free Study-Break Web Games by black8sheep
+        games_card, games_layout = _make_card(
+            body,
+            "More Free Study Games by black8sheep",
+            "Take a quick study break between Anki reviews — opens in your default browser.",
+        )
+        games_row = QHBoxLayout()
+        games_row.setSpacing(8)
+        for label, url, tip in WEB_GAMES:
+            g_btn = QPushButton(label, games_card)
+            g_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            g_btn.setToolTip(f"{tip} ({url})")
+            g_btn.clicked.connect(lambda _checked=False, target=url: openLink(target))
+            games_row.addWidget(g_btn)
+        games_row.addStretch(1)
+        games_layout.addLayout(games_row)
+        cards.addWidget(games_card)
 
         cards.addStretch(1)
         scroll.setWidget(body)
