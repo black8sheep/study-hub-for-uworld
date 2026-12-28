@@ -1,3 +1,5 @@
+![Study Hub for UWorld (Unofficial)](docs/screenshots/header_banner.png)
+
 # Study Hub for UWorld (Unofficial) — Public Edition
 
 > **Disclaimer:** This is an independent, unofficial community add-on for Anki. It is **not affiliated with, endorsed by, or sponsored by UWorld or Ankitects Pty Ltd**. You must hold your own active, paid UWorld subscription to sign in. This add-on **does not include, redistribute, copy, screenshot, or save copyrighted UWorld images or content**.
