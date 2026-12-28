@@ -18,6 +18,9 @@
   "create_test_review_track": "keep",
   "create_test_max_qids": 40,
   "auto_click_generate_test": true,
+  "missed_reset_mode": "daily",
+  "missed_day_start_hour": 4,
+  "missed_custom_days": 3,
   "unassigned_qid_step": "",
   "create_test_urls": {
     "step1": "",

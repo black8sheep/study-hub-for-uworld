@@ -23,7 +23,20 @@ from aqt.qt import (
 from aqt.utils import tooltip
 
 from ..core.qid_parser import parse_qid_input
-from ..core.session_tracker import STEP_LABELS, STEPS
+from ..core.session_tracker import (
+    RESET_24H,
+    RESET_3D,
+    RESET_7D,
+    RESET_CUSTOM_DAYS,
+    RESET_DAILY,
+    RESET_MANUAL,
+    RESET_RECORDED,
+    RESET_SESSION,
+    STEP_LABELS,
+    STEPS,
+    format_short_time,
+    window_label,
+)
 from .theme import build_settings_qss, get_tokens
 
 
@@ -35,17 +48,21 @@ class CreateTestDialog(QDialog):
         parent: QWidget,
         config: dict[str, Any],
         step: str,
-        get_qids_for_step: Callable[[str], list[str]],
+        get_qids_for_step: Callable[..., list[str]],
         on_launch: Callable[[dict[str, Any]], None],
+        get_recording_state: Callable[[], tuple[bool, float | None, float | None]] | None = None,
+        on_toggle_recording: Callable[[], None] | None = None,
     ) -> None:
         super().__init__(parent)
         self.setObjectName("uwlib_settings_dialog")
         self.setWindowTitle("Create Custom UWorld Test — UHub")
-        self.resize(500, 465)
+        self.resize(540, 485)
 
         self._config = dict(config)
         self._get_qids_for_step = get_qids_for_step
         self._on_launch = on_launch
+        self._get_recording_state = get_recording_state
+        self._on_toggle_recording = on_toggle_recording
         self._suppress_step_reset = False
 
         self.setStyleSheet(build_settings_qss(get_tokens(parent)))
@@ -84,15 +101,37 @@ class CreateTestDialog(QDialog):
 
         self._step_combo = QComboBox(qids_card)
         for step in STEPS:
-            cnt = len(self._get_qids_for_step(step))
-            self._step_combo.addItem(f"{STEP_LABELS[step]} ({cnt} missed)", step)
+            self._step_combo.addItem(STEP_LABELS[step], step)
         s_idx = self._step_combo.findData(initial_step)
         self._step_combo.setCurrentIndex(s_idx if s_idx >= 0 else 0)
         self._step_combo.currentIndexChanged.connect(self._on_step_changed)
         top_row.addWidget(self._step_combo)
 
-        top_row.addSpacing(10)
-        max_lbl = QLabel("Max / block:", qids_card)
+        top_row.addSpacing(8)
+        win_lbl = QLabel("Window:", qids_card)
+        win_lbl.setProperty("class", "uwlib_field_label")
+        top_row.addWidget(win_lbl)
+
+        self._window_combo = QComboBox(qids_card)
+        day_h = int(self._config.get("missed_day_start_hour", 4))
+        cust_d = int(self._config.get("missed_custom_days", 3))
+        for wmode in (RESET_RECORDED, RESET_SESSION, RESET_DAILY, RESET_24H, RESET_3D, RESET_7D, RESET_CUSTOM_DAYS, RESET_MANUAL):
+            self._window_combo.addItem(self._format_window_item(wmode, day_h, cust_d), wmode)
+        cur_mode = str(self._config.get("missed_reset_mode", RESET_DAILY)).lower()
+        w_idx = self._window_combo.findData(cur_mode)
+        self._window_combo.setCurrentIndex(w_idx if w_idx >= 0 else 2)
+        self._window_combo.currentIndexChanged.connect(self._on_step_changed)
+        top_row.addWidget(self._window_combo)
+
+        if self._on_toggle_recording is not None:
+            self._rec_btn = QPushButton("", qids_card)
+            self._rec_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            self._rec_btn.clicked.connect(self._handle_toggle_recording)
+            top_row.addWidget(self._rec_btn)
+            self._sync_rec_button()
+
+        top_row.addSpacing(8)
+        max_lbl = QLabel("Max:", qids_card)
         max_lbl.setProperty("class", "uwlib_field_label")
         top_row.addWidget(max_lbl)
 
@@ -203,6 +242,41 @@ class CreateTestDialog(QDialog):
         footer.addWidget(self._launch_btn)
         outer.addLayout(footer)
 
+    def _format_window_item(self, wmode: str, day_h: int, cust_d: int) -> str:
+        if wmode == RESET_RECORDED and self._get_recording_state is not None:
+            active, start_ts, end_ts = self._get_recording_state()
+            if active and start_ts is not None:
+                return f"Counting (since {format_short_time(start_ts)})"
+            if start_ts is not None and end_ts is not None:
+                return f"Counted ({format_short_time(start_ts)}–{format_short_time(end_ts)})"
+            return "Manual Count"
+        return window_label(wmode, day_h, cust_d)
+
+    def _sync_rec_button(self) -> None:
+        if not hasattr(self, "_rec_btn") or self._get_recording_state is None:
+            return
+        active, _start_ts, _end_ts = self._get_recording_state()
+        self._rec_btn.setText("■ Stop" if active else "● Start")
+        self._rec_btn.setToolTip(
+            "Stop manual counting and freeze the missed cards captured so far"
+            if active
+            else "Start a fresh manual count of missed cards from right now"
+        )
+
+    def _handle_toggle_recording(self) -> None:
+        if self._on_toggle_recording is None:
+            return
+        self._on_toggle_recording()
+        day_h = int(self._config.get("missed_day_start_hour", 4))
+        cust_d = int(self._config.get("missed_custom_days", 3))
+        rec_idx = self._window_combo.findData(RESET_RECORDED)
+        if rec_idx >= 0:
+            self._window_combo.setItemText(rec_idx, self._format_window_item(RESET_RECORDED, day_h, cust_d))
+            self._window_combo.setCurrentIndex(rec_idx)
+        self._sync_rec_button()
+        self._load_step_qids()
+        self._refresh_preview()
+
     def _on_step_changed(self) -> None:
         if not self._suppress_step_reset:
             self._load_step_qids()
@@ -210,11 +284,23 @@ class CreateTestDialog(QDialog):
 
     def _load_step_qids(self) -> None:
         step = str(self._step_combo.currentData() or "step2")
-        qids = self._get_qids_for_step(step)
+        wmode = str(self._window_combo.currentData() or RESET_DAILY)
+        try:
+            qids = self._get_qids_for_step(step, mode_override=wmode)
+        except TypeError:
+            qids = self._get_qids_for_step(step)
         self._qids_input.setPlainText(", ".join(qids))
         is_step2 = step == "step2"
         self._review_track_label.setVisible(is_step2)
         self._review_track.setVisible(is_step2)
+        # Update step counts dynamically for the chosen time window!
+        for i in range(self._step_combo.count()):
+            st = str(self._step_combo.itemData(i))
+            try:
+                cnt = len(self._get_qids_for_step(st, mode_override=wmode))
+            except TypeError:
+                cnt = len(self._get_qids_for_step(st))
+            self._step_combo.setItemText(i, f"{STEP_LABELS[st]} ({cnt})")
 
     def _selected_qids(self) -> list[str]:
         all_qids = parse_qid_input(self._qids_input.toPlainText())
@@ -254,6 +340,7 @@ class CreateTestDialog(QDialog):
             "test_mode": str(self._test_mode.currentData() or "tutor"),
             "timing_mode": str(self._timing_mode.currentData() or "untimed"),
             "review_track": str(self._review_track.currentData() or "keep"),
+            "window_mode": str(self._window_combo.currentData() or RESET_DAILY),
             "auto_generate": bool(self._auto_generate.isChecked()),
             "max_qids": int(self._max_qids.value()),
             "save_defaults": bool(self._save_defaults.isChecked()),

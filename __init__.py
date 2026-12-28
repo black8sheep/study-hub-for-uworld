@@ -11,7 +11,10 @@ from aqt.utils import openLink, tooltip
 
 from .core.chrome_bridge import ChromeBridgeServer, DEFAULT_BRIDGE_PORT
 from .core.qid_parser import extract_uworld_qids, parse_qid_input
-from .core.session_tracker import MissedSessionTracker
+from .core.session_tracker import (
+    RESET_DAILY,
+    MissedSessionTracker,
+)
 from .core.set_scheduler import (
     CardBreakdown,
     MODE_FILTERED_DECK,
@@ -28,10 +31,11 @@ from .ui.sidebar import UWorldBrowserDock
 
 ADDON_DIR = Path(__file__).resolve().parent
 BROWSER_PROFILE_DIR = ADDON_DIR / "user_files" / "browser_profile"
+MISSED_QIDS_PATH = ADDON_DIR / "user_files" / "missed_qids.json"
 BUY_ME_A_COFFEE_URL = "https://buymeacoffee.com/sleepblacksheep"
-ADDON_VERSION = "0.1.9"
+ADDON_VERSION = "0.1.10"
 
-_tracker = MissedSessionTracker()
+_tracker = MissedSessionTracker(storage_path=MISSED_QIDS_PATH)
 _browser_dock: UWorldBrowserDock | None = None
 _shortcuts: list[QShortcut] = []
 _cached_config: dict[str, Any] | None = None
@@ -47,10 +51,20 @@ def _get_config() -> dict[str, Any]:
     return dict(_cached_config)
 
 
+def _apply_tracker_window(cfg: dict[str, Any] | None = None) -> None:
+    data = cfg if cfg is not None else _get_config()
+    _tracker.configure_window(
+        mode=str(data.get("missed_reset_mode", RESET_DAILY)),
+        day_start_hour=int(data.get("missed_day_start_hour", 4)),
+        custom_days=int(data.get("missed_custom_days", 3)),
+    )
+
+
 def _save_config(new_config: dict[str, Any]) -> None:
     global _cached_config
     _cached_config = dict(new_config)
     mw.addonManager.writeConfig(__name__, _cached_config)
+    _apply_tracker_window(_cached_config)
     _sync_chrome_bridge()
     if _browser_dock is not None:
         _browser_dock.refresh_bookmarks()  # Also updates missed-card badge & footer status
@@ -101,6 +115,9 @@ def _save_create_test_defaults(updates: dict[str, Any]) -> None:
     cfg = _get_config()
     cfg.update(updates)
     _save_config_quiet(cfg)
+    _apply_tracker_window(cfg)
+    if _browser_dock is not None:
+        _browser_dock.refresh_missed_counts()
 
 
 def _save_config_quiet(cfg: dict[str, Any]) -> None:
@@ -697,6 +714,7 @@ def _init() -> None:
     close_hook = getattr(gui_hooks, "profile_will_close", None)
     if close_hook is not None and hasattr(close_hook, "append"):
         close_hook.append(_stop_chrome_bridge)
+    _apply_tracker_window()
     _sync_chrome_bridge()
 
 

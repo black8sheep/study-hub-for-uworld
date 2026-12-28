@@ -57,6 +57,17 @@ from ..core.credential_store import (
     load_credentials,
     save_credentials,
 )
+from ..core.session_tracker import (
+    RESET_24H,
+    RESET_3D,
+    RESET_7D,
+    RESET_CUSTOM_DAYS,
+    RESET_DAILY,
+    RESET_MANUAL,
+    RESET_RECORDED,
+    RESET_SESSION,
+    format_hour,
+)
 from ..core.url_utils import (
     DEFAULT_MEDICAL_LIBRARY_URL,
     DEFAULT_UWORLD_HOME_URL,
@@ -335,6 +346,58 @@ class SettingsDialog(QDialog):
         rt_idx = self._test_review_track.findData(str(self._config.get("create_test_review_track", "keep")).lower())
         self._test_review_track.setCurrentIndex(rt_idx if rt_idx >= 0 else 0)
         test_form.addRow("Step 2 Review tab:", self._test_review_track)
+
+        # Customizable incorrects time window / reset cadence
+        win_row = QHBoxLayout()
+        self._missed_reset_mode = QComboBox()
+        self._missed_reset_mode.addItem("Today (resets daily at chosen hour)", RESET_DAILY)
+        self._missed_reset_mode.addItem("Current Anki session (resets on restart)", RESET_SESSION)
+        self._missed_reset_mode.addItem("Past 24 hours (rolling)", RESET_24H)
+        self._missed_reset_mode.addItem("Past 3 days (rolling)", RESET_3D)
+        self._missed_reset_mode.addItem("Past 7 days (rolling)", RESET_7D)
+        self._missed_reset_mode.addItem("Custom rolling days…", RESET_CUSTOM_DAYS)
+        self._missed_reset_mode.addItem("Manual Start / Stop count", RESET_RECORDED)
+        self._missed_reset_mode.addItem("Keep until I clear manually", RESET_MANUAL)
+        mr_idx = self._missed_reset_mode.findData(str(self._config.get("missed_reset_mode", RESET_DAILY)).lower())
+        self._missed_reset_mode.setCurrentIndex(mr_idx if mr_idx >= 0 else 0)
+        win_row.addWidget(self._missed_reset_mode, stretch=1)
+        test_form.addRow("Incorrects window:", win_row)
+
+        reset_detail = QHBoxLayout()
+        self._day_hour_lbl = QLabel("New day at:", test_card)
+        self._day_hour_lbl.setProperty("class", "uwlib_field_label")
+        reset_detail.addWidget(self._day_hour_lbl)
+
+        self._missed_day_start_hour = QComboBox()
+        for hr in range(24):
+            self._missed_day_start_hour.addItem(f"{format_hour(hr)} ({hr:02d}:00)", hr)
+        cur_hr = max(0, min(23, int(self._config.get("missed_day_start_hour", 4))))
+        self._missed_day_start_hour.setCurrentIndex(cur_hr)
+        reset_detail.addWidget(self._missed_day_start_hour)
+
+        self._custom_days_lbl = QLabel("Days:", test_card)
+        self._custom_days_lbl.setProperty("class", "uwlib_field_label")
+        reset_detail.addWidget(self._custom_days_lbl)
+
+        self._missed_custom_days = QSpinBox()
+        self._missed_custom_days.setRange(1, 90)
+        self._missed_custom_days.setSuffix(" days")
+        self._missed_custom_days.setValue(int(self._config.get("missed_custom_days", 3)))
+        reset_detail.addWidget(self._missed_custom_days)
+        reset_detail.addStretch(1)
+        test_form.addRow("", reset_detail)
+
+        def _sync_window_inputs() -> None:
+            mode = str(self._missed_reset_mode.currentData() or RESET_DAILY)
+            is_daily = mode == RESET_DAILY
+            is_custom = mode == RESET_CUSTOM_DAYS
+            self._day_hour_lbl.setVisible(is_daily)
+            self._missed_day_start_hour.setVisible(is_daily)
+            self._custom_days_lbl.setVisible(is_custom)
+            self._missed_custom_days.setVisible(is_custom)
+
+        self._missed_reset_mode.currentIndexChanged.connect(_sync_window_inputs)
+        _sync_window_inputs()
 
         raw_ct_urls = self._config.get("create_test_urls", {})
         ct_urls = raw_ct_urls if isinstance(raw_ct_urls, dict) else {}
@@ -635,6 +698,9 @@ class SettingsDialog(QDialog):
                 "create_test_review_track": str(self._test_review_track.currentData() or "keep"),
                 "create_test_max_qids": self._max_qids.value(),
                 "auto_click_generate_test": self._auto_generate.isChecked(),
+                "missed_reset_mode": str(self._missed_reset_mode.currentData() or RESET_DAILY),
+                "missed_day_start_hour": int(self._missed_day_start_hour.currentData() if self._missed_day_start_hour.currentData() is not None else 4),
+                "missed_custom_days": self._missed_custom_days.value(),
                 "unassigned_qid_step": str(self._unassigned_step.currentData() or ""),
                 "create_test_urls": {
                     "step1": self._ct_url_step1.text().strip(),

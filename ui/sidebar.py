@@ -31,7 +31,22 @@ from aqt.utils import openLink, tooltip
 
 from ..core.credential_store import load_credentials
 from ..core.qid_parser import build_anki_qid_search, parse_qid_input
-from ..core.session_tracker import STEP_LABELS, STEPS, MissedSessionTracker, format_exam_summary
+from ..core.session_tracker import (
+    RESET_24H,
+    RESET_3D,
+    RESET_7D,
+    RESET_CUSTOM_DAYS,
+    RESET_DAILY,
+    RESET_MANUAL,
+    RESET_RECORDED,
+    RESET_SESSION,
+    STEP_LABELS,
+    STEPS,
+    MissedSessionTracker,
+    format_exam_summary,
+    format_short_time,
+    window_label,
+)
 from ..core.url_utils import (
     DEFAULT_MEDICAL_LIBRARY_URL,
     DEFAULT_UWORLD_HOME_URL,
@@ -1170,7 +1185,7 @@ class UWorldBrowserDock(QDockWidget):
                 f"+{len(added[s])} {STEP_LABELS[s]}" for s in STEPS if added.get(s)
             ]
             if added_parts:
-                summary = format_exam_summary(counts, active_exam)
+                summary = format_exam_summary(counts, active_exam, self._tracker.current_window_label())
                 self._set_status(f"Recorded {', '.join(added_parts)} · {summary}", "ok")
             elif added.get("other"):
                 self._set_status(
@@ -1178,7 +1193,7 @@ class UWorldBrowserDock(QDockWidget):
                     "ok",
                 )
         elif self._pending_test_job is None:
-            self._set_status(format_exam_summary(counts, active_exam), "ok")
+            self._set_status(format_exam_summary(counts, active_exam, self._tracker.current_window_label()), "ok")
 
     def _show_create_test_menu(self) -> None:
         menu = QMenu(self)
@@ -1214,8 +1229,36 @@ class UWorldBrowserDock(QDockWidget):
             opt.triggered.connect(lambda _checked=False, s=step: self._select_study_exam(s))
             exam_menu.addAction(opt)
 
+        is_rec, rec_start, rec_end = self._tracker.recording_state()
         menu.addSeparator()
-        clear_action = QAction("Clear Missed Session", menu)
+        if is_rec:
+            rec_label = f"■  Stop Counting Incorrects  (since {format_short_time(rec_start)})"
+            stop_action = QAction(rec_label, menu)
+            stop_action.triggered.connect(self._stop_manual_count)
+            menu.addAction(stop_action)
+        else:
+            start_label = "●  Start New Manual Count" if rec_start is not None else "●  Start Counting Incorrects"
+            start_action = QAction(start_label, menu)
+            start_action.triggered.connect(self._start_manual_count)
+            menu.addAction(start_action)
+
+        win_menu = menu.addMenu(f"Time Range ({self._tracker.current_window_label()})")
+        day_h = self._tracker.day_start_hour
+        cust_d = self._tracker.custom_days
+        for wmode in (RESET_RECORDED, RESET_SESSION, RESET_DAILY, RESET_24H, RESET_3D, RESET_7D, RESET_CUSTOM_DAYS, RESET_MANUAL):
+            lbl = (
+                f"Manual Count ({format_short_time(rec_start)}–{format_short_time(rec_end) if rec_end else 'now'})"
+                if (wmode == RESET_RECORDED and rec_start is not None)
+                else window_label(wmode, day_h, cust_d)
+            )
+            w_action = QAction(lbl, win_menu)
+            w_action.setCheckable(True)
+            w_action.setChecked(self._tracker.mode == wmode)
+            w_action.triggered.connect(lambda _checked=False, m=wmode: self._select_missed_window(m))
+            win_menu.addAction(w_action)
+
+        menu.addSeparator()
+        clear_action = QAction("Clear Missed History", menu)
         clear_action.setEnabled(self._tracker.total_step_count() > 0)
         clear_action.triggered.connect(self._clear_missed_session)
         menu.addAction(clear_action)
@@ -1246,6 +1289,29 @@ class UWorldBrowserDock(QDockWidget):
         self.refresh_missed_counts()
         tooltip(f"Active exam set to {STEP_LABELS.get(step, step)}")
 
+    def _start_manual_count(self) -> None:
+        self._tracker.start_recording()
+        if self._on_save_create_test_defaults is not None:
+            self._on_save_create_test_defaults({"missed_reset_mode": RESET_RECORDED})
+        self.refresh_missed_counts()
+        self._set_status(f"● {self._tracker.current_window_label()} — press Again on cards, then Stop Counting.", "ok")
+        tooltip("Started counting missed cards!")
+
+    def _stop_manual_count(self) -> None:
+        self._tracker.stop_recording()
+        self.refresh_missed_counts()
+        total = self._tracker.total_step_count()
+        self._set_status(f"■ Stopped ({self._tracker.current_window_label()}) — {total} missed QID(s) frozen.", "ok")
+        tooltip(f"Stopped counting — saved {total} missed QID(s)")
+
+    def _select_missed_window(self, mode: str) -> None:
+        if self._on_save_create_test_defaults is not None:
+            self._on_save_create_test_defaults({"missed_reset_mode": mode})
+        else:
+            self._tracker.configure_window(mode=mode)
+        self.refresh_missed_counts()
+        tooltip(f"Incorrects window set to {self._tracker.current_window_label()}")
+
     def _clear_missed_session(self) -> None:
         self._tracker.clear()
         self.refresh_missed_counts()
@@ -1264,6 +1330,7 @@ class UWorldBrowserDock(QDockWidget):
                         "create_test_review_track": str(payload.get("review_track", "keep")),
                         "create_test_max_qids": int(payload.get("max_qids", 40)),  # type: ignore[arg-type]
                         "auto_click_generate_test": bool(payload.get("auto_generate", True)),
+                        "missed_reset_mode": str(payload.get("window_mode", self._tracker.mode)),
                     }
                 )
             self.create_test_for_step(
@@ -1282,6 +1349,8 @@ class UWorldBrowserDock(QDockWidget):
             step=step,
             get_qids_for_step=self._tracker.get_qids,
             on_launch=_launch,
+            get_recording_state=self._tracker.recording_state,
+            on_toggle_recording=lambda: self._stop_manual_count() if self._tracker.recording_state()[0] else self._start_manual_count(),
         )
         dialog.exec()
 
