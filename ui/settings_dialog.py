@@ -28,11 +28,12 @@ from aqt.qt import (
 from aqt.utils import openLink, showInfo, showWarning
 
 BUY_ME_A_COFFEE_URL = "https://buymeacoffee.com/sleepblacksheep"
-ICON_PATH = Path(__file__).resolve().parent.parent / "assets" / "black_sheep.png"
-WEB_GAMES: tuple[tuple[str, str, str], ...] = (
-    ("Sleep Black Sheep", "https://sleepblacksheep.org/", "Daily psychiatry & neurology trivia"),
-    ("Med Constellation", "https://medconstellation.org/", "Daily medical syndrome game"),
-    ("GramSlam", "https://gramslam.org/", "Medical web game"),
+ASSETS_DIR = Path(__file__).resolve().parent.parent / "assets"
+ICON_PATH = ASSETS_DIR / "black_sheep.png"
+WEB_GAMES: tuple[tuple[str, str, str, str], ...] = (
+    ("Black Sheep", "Neuropsych trivia", "https://sleepblacksheep.org/", "black_sheep.png"),
+    ("Constellation", "Syndrome trivia", "https://medconstellation.org/", "constellation.png"),
+    ("Gram Slam", "Antibiotic game", "https://gramslam.org/", "gramslam.png"),
 )
 
 from ..core.credential_store import (
@@ -398,21 +399,65 @@ class SettingsDialog(QDialog):
         bm_layout.addWidget(self._bookmarks_edit)
         cards.addWidget(bm_card)
 
-        # Card 5: Free Study-Break Web Games by black8sheep
+        # Card 5: Tasteful study-break game tiles (only visible inside Settings — zero study interruption)
         games_card, games_layout = _make_card(
             body,
             "More Free Study Games by black8sheep",
-            "Take a quick study break between Anki reviews — opens in your default browser.",
+            "Optional quick study breaks — opens in your browser.",
         )
         games_row = QHBoxLayout()
         games_row.setSpacing(8)
-        for label, url, tip in WEB_GAMES:
-            g_btn = QPushButton(label, games_card)
-            g_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            g_btn.setToolTip(f"{tip} ({url})")
-            g_btn.clicked.connect(lambda _checked=False, target=url: openLink(target))
-            games_row.addWidget(g_btn)
-        games_row.addStretch(1)
+        for label, subtitle, url, icon_file in WEB_GAMES:
+            tile = QPushButton(games_card)
+            tile.setCursor(Qt.CursorShape.PointingHandCursor)
+            tile.setToolTip(f"{label} — {subtitle} ({url})")
+            tile.setStyleSheet(
+                "QPushButton { text-align: left; padding: 8px 10px; border-radius: 10px; }"
+            )
+            tile_layout = QHBoxLayout(tile)
+            tile_layout.setContentsMargins(8, 6, 8, 6)
+            tile_layout.setSpacing(8)
+
+            icon_path = ASSETS_DIR / icon_file
+            if icon_path.exists():
+                pix = QPixmap(str(icon_path))
+                if not pix.isNull():
+                    try:
+                        aspect = Qt.AspectRatioMode.KeepAspectRatio
+                        mode = (
+                            Qt.TransformationMode.FastTransformation
+                            if icon_file in ("black_sheep.png", "gramslam.png")
+                            else Qt.TransformationMode.SmoothTransformation
+                        )
+                    except AttributeError:
+                        aspect = Qt.KeepAspectRatio  # type: ignore[attr-defined]
+                        mode = (
+                            Qt.FastTransformation  # type: ignore[attr-defined]
+                            if icon_file in ("black_sheep.png", "gramslam.png")
+                            else Qt.SmoothTransformation  # type: ignore[attr-defined]
+                        )
+                    img_lbl = QLabel(tile)
+                    img_lbl.setPixmap(pix.scaled(36, 36, aspect, mode))
+                    img_lbl.setFixedSize(36, 36)
+                    img_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+                    tile_layout.addWidget(img_lbl)
+
+            text_col = QVBoxLayout()
+            text_col.setSpacing(1)
+            name_lbl = QLabel(label, tile)
+            name_lbl.setStyleSheet("font-size: 11.5px; font-weight: 700; background: transparent;")
+            name_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+            sub_lbl = QLabel(subtitle, tile)
+            sub_lbl.setProperty("class", "uwlib_helper")
+            sub_lbl.setStyleSheet("font-size: 10px; background: transparent;")
+            sub_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+            text_col.addWidget(name_lbl)
+            text_col.addWidget(sub_lbl)
+            tile_layout.addLayout(text_col, stretch=1)
+
+            tile.setMinimumHeight(52)
+            tile.clicked.connect(lambda _checked=False, target=url: openLink(target))
+            games_row.addWidget(tile, stretch=1)
         games_layout.addLayout(games_row)
         cards.addWidget(games_card)
 

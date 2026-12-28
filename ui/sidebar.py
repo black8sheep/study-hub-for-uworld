@@ -11,12 +11,14 @@ from aqt.qt import (
     QApplication,
     QDockWidget,
     QHBoxLayout,
+    QIcon,
     QInputDialog,
     QLabel,
     QLineEdit,
     QMenu,
     QProgressBar,
     QPushButton,
+    QSize,
     Qt,
     QTextBrowser,
     QTimer,
@@ -385,6 +387,30 @@ class UWorldBrowserDock(QDockWidget):
         self._status_label.setObjectName("uwlib_status_text")
         footer_row.addWidget(self._status_dot)
         footer_row.addWidget(self._status_label, stretch=1)
+
+        # Subtle, non-intrusive study-break game icon links tucked in the bottom-right footer
+        assets_dir = Path(__file__).resolve().parent.parent / "assets"
+        break_games = (
+            ("Black Sheep — Daily neuropsychiatry trivia", "https://sleepblacksheep.org/", "black_sheep.png"),
+            ("Constellation — Daily medical syndrome trivia", "https://medconstellation.org/", "constellation.png"),
+            ("Gram Slam — First-person antibiotic game", "https://gramslam.org/", "gramslam.png"),
+        )
+        present_games = [(tip, url, assets_dir / fname) for tip, url, fname in break_games if (assets_dir / fname).exists()]
+        if present_games:
+            break_lbl = QLabel("Break:", footer)
+            break_lbl.setObjectName("uwlib_status_text")
+            footer_row.addWidget(break_lbl)
+            for tip, url, icon_path in present_games:
+                gbtn = QToolButton(footer)
+                gbtn.setIcon(QIcon(str(icon_path)))
+                gbtn.setIconSize(QSize(16, 16))
+                gbtn.setToolTip(tip)
+                gbtn.setProperty("class", "uwlib_icon_btn")
+                gbtn.setFixedSize(22, 20)
+                gbtn.setCursor(Qt.CursorShape.PointingHandCursor)
+                gbtn.clicked.connect(lambda _checked=False, target=url: openLink(target))
+                footer_row.addWidget(gbtn)
+
         root_layout.addWidget(footer)
 
         self.refresh_missed_counts()
