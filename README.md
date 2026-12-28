@@ -39,6 +39,10 @@
 python3 -m unittest discover -s tests -t . -v
 ```
 
+## Support
+
+If this add-on helps your studying, feel free to support development on [Buy Me a Coffee](https://buymeacoffee.com/sleepblacksheep).
+
 ## License
 
 Licensed under the **GNU Affero General Public License v3.0 (AGPL-3.0-or-later)** — see [LICENSE](LICENSE).

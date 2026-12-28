@@ -19,6 +19,7 @@ INCLUDE_FILES = [
     "README.md",
 ]
 INCLUDE_DIRS = [
+    "assets",
     "core",
     "ui",
 ]

@@ -6,7 +6,8 @@ from pathlib import Path
 from typing import Any
 
 from aqt import dialogs, gui_hooks, mw
-from aqt.qt import QAction, QKeySequence, QShortcut, Qt
+from aqt.qt import QAction, QIcon, QKeySequence, QShortcut, Qt
+from aqt.utils import openLink
 
 from .core.qid_parser import extract_uworld_qids
 from .core.session_tracker import MissedSessionTracker
@@ -16,6 +17,8 @@ from .ui.sidebar import UWorldBrowserDock
 
 ADDON_DIR = Path(__file__).resolve().parent
 BROWSER_PROFILE_DIR = ADDON_DIR / "user_files" / "browser_profile"
+SHEEP_ICON_PATH = ADDON_DIR / "assets" / "black_sheep.png"
+BUY_ME_A_COFFEE_URL = "https://buymeacoffee.com/sleepblacksheep"
 
 _tracker = MissedSessionTracker()
 _browser_dock: UWorldBrowserDock | None = None
@@ -270,6 +273,16 @@ def _register_menu_and_shortcuts() -> None:
     settings_action = QAction("Settings…", mw)
     settings_action.triggered.connect(_open_settings)
     menu.addAction(settings_action)
+
+    menu.addSeparator()
+    coffee_action = QAction("Buy Me a Coffee…", mw)
+    if SHEEP_ICON_PATH.exists():
+        coffee_action.setIcon(QIcon(str(SHEEP_ICON_PATH)))
+        if hasattr(coffee_action, "setIconVisibleInMenu"):
+            coffee_action.setIconVisibleInMenu(True)
+    coffee_action.setToolTip("Support the developer (opens buymeacoffee.com/sleepblacksheep)")
+    coffee_action.triggered.connect(lambda: openLink(BUY_ME_A_COFFEE_URL))
+    menu.addAction(coffee_action)
 
     mw.addonManager.setConfigAction(__name__, _open_settings)
 

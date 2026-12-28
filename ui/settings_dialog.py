@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Callable
 
 from aqt.qt import (
@@ -12,8 +13,10 @@ from aqt.qt import (
     QFormLayout,
     QFrame,
     QHBoxLayout,
+    QIcon,
     QLabel,
     QLineEdit,
+    QPixmap,
     QPlainTextEdit,
     QPushButton,
     QScrollArea,
@@ -22,7 +25,10 @@ from aqt.qt import (
     QVBoxLayout,
     QWidget,
 )
-from aqt.utils import showInfo, showWarning
+from aqt.utils import openLink, showInfo, showWarning
+
+BUY_ME_A_COFFEE_URL = "https://buymeacoffee.com/sleepblacksheep"
+ICON_PATH = Path(__file__).resolve().parent.parent / "assets" / "black_sheep.png"
 
 from ..core.credential_store import (
     backend_name,
@@ -85,16 +91,53 @@ class SettingsDialog(QDialog):
         outer.setContentsMargins(16, 16, 16, 14)
         outer.setSpacing(12)
 
-        # Header
+        # Header with sleepy black sheep icon + Buy Me a Coffee button
+        header_row = QHBoxLayout()
+        header_row.setSpacing(10)
+
+        if ICON_PATH.exists():
+            icon_lbl = QLabel(self)
+            pix = QPixmap(str(ICON_PATH))
+            if not pix.isNull():
+                try:
+                    aspect = Qt.AspectRatioMode.KeepAspectRatio
+                    smooth = Qt.TransformationMode.FastTransformation
+                except AttributeError:
+                    aspect = Qt.KeepAspectRatio  # type: ignore[attr-defined]
+                    smooth = Qt.FastTransformation  # type: ignore[attr-defined]
+                icon_lbl.setPixmap(pix.scaled(42, 42, aspect, smooth))
+                icon_lbl.setFixedSize(44, 44)
+                header_row.addWidget(icon_lbl)
+
+        title_col = QVBoxLayout()
+        title_col.setSpacing(2)
         header_title = QLabel("Study Hub for UWorld (Unofficial)", self)
         header_title.setStyleSheet("font-size: 17px; font-weight: 700;")
-        outer.addWidget(header_title)
+        title_col.addWidget(header_title)
 
         header_sub = QLabel(
-            "Independent community add-on — not affiliated with UWorld or Ankitects. Configure layout, automation, and saved login.", self
+            "Independent community add-on — not affiliated with UWorld or Ankitects. Configure layout, automation, and saved login.",
+            self,
         )
         header_sub.setProperty("class", "uwlib_helper")
-        outer.addWidget(header_sub)
+        header_sub.setWordWrap(True)
+        title_col.addWidget(header_sub)
+        header_row.addLayout(title_col, stretch=1)
+
+        coffee_btn = QPushButton("Buy Me a Coffee", self)
+        coffee_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        coffee_btn.setToolTip("Support Study Hub by buying a coffee (opens browser)")
+        coffee_btn.setStyleSheet(
+            "QPushButton { background: #ffdd00; color: #111827; border: 1px solid #eab308; "
+            "border-radius: 999px; padding: 6px 12px; font-size: 11.5px; font-weight: 700; } "
+            "QPushButton:hover { background: #fde047; }"
+        )
+        if ICON_PATH.exists():
+            coffee_btn.setIcon(QIcon(str(ICON_PATH)))
+        coffee_btn.clicked.connect(lambda: openLink(BUY_ME_A_COFFEE_URL))
+        header_row.addWidget(coffee_btn)
+
+        outer.addLayout(header_row)
 
         # Scrollable cards area
         scroll = QScrollArea(self)
