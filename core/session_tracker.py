@@ -161,6 +161,9 @@ class MissedSessionTracker:
         self._recording_start: float | None = None
         self._recording_end: float | None = None
         self._frozen_qids: dict[str, list[str]] | None = None
+        # Timestamps recorded when user explicitly clears history so revlog sync
+        # never resurrects older cleared QIDs.
+        self._cleared_at: dict[str, float] = {}
         if self._storage_path is not None:
             self._load()
 
@@ -289,6 +292,11 @@ class MissedSessionTracker:
                     step: [str(q) for q in (frozen.get(step) or []) if str(q).isdigit()]
                     for step in ALL_BUCKETS
                 }
+            cleared_at = meta.get("cleared_at")
+            if isinstance(cleared_at, dict):
+                for key, ts in cleared_at.items():
+                    if isinstance(ts, (int, float)):
+                        self._cleared_at[str(key)] = float(ts)
 
     def _save(self) -> None:
         if self._storage_path is None:
@@ -301,6 +309,7 @@ class MissedSessionTracker:
                 "recording_start": self._recording_start,
                 "recording_end": self._recording_end,
                 "frozen_qids": self._frozen_qids,
+                "cleared_at": self._cleared_at,
             }
             tmp = self._storage_path.with_suffix(".tmp")
             tmp.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
@@ -403,10 +412,97 @@ class MissedSessionTracker:
     ) -> int:
         return sum(self.counts(mode_override=mode_override, now_ts=now_ts).values())
 
-    def clear(self, step: str | None = None) -> None:
+    def clear(self, step: str | None = None, now_ts: float | None = None) -> None:
+        now = float(now_ts) if now_ts is not None else time.time()
         if step is None:
             for key in self._entries:
                 self._entries[key].clear()
+            self._cleared_at["__all__"] = now
         elif step in self._entries:
             self._entries[step].clear()
+            self._cleared_at[step] = now
         self._save()
+
+    def import_revlog_rows(
+        self,
+        rows: Iterable[tuple[int | float, str | Iterable[str]]],
+        unassigned_step: str = "",
+        lookback_days: int = 90,
+        now_ts: float | None = None,
+    ) -> int:
+        """Merge synced Anki revlog `Again` rows `(rev_id_ms, tags)` into history.
+
+        Idempotent and forward-only: preserves newer timestamps and never resurrects
+        QIDs cleared after the review occurred. Returns number of entries added/updated.
+        """
+        now = float(now_ts) if now_ts is not None else time.time()
+        min_lookback = now - max(1, int(lookback_days)) * 86400.0
+        cleared_all = float(self._cleared_at.get("__all__", 0.0))
+        changed = 0
+
+        for rev_id, raw_tags in rows:
+            try:
+                rev_ts = float(rev_id) / 1000.0
+            except (TypeError, ValueError):
+                continue
+            if rev_ts < min_lookback or rev_ts <= cleared_all:
+                continue
+            if isinstance(raw_tags, str):
+                tags = raw_tags.split()
+            else:
+                tags = list(raw_tags or ())
+            if not tags:
+                continue
+            grouped = extract_uworld_qids_by_step(tags)
+            for step in ALL_BUCKETS:
+                target_step = step
+                if step == "other" and unassigned_step in STEPS:
+                    target_step = unassigned_step
+                step_cleared = float(self._cleared_at.get(target_step, 0.0))
+                if rev_ts <= step_cleared:
+                    continue
+                bucket = self._entries[target_step]
+                for qid in grouped[step]:
+                    prev_ts = bucket.get(qid)
+                    if prev_ts is None or rev_ts > prev_ts:
+                        bucket[qid] = rev_ts
+                        changed += 1
+
+        if changed:
+            self._save()
+        return changed
+
+    def sync_from_collection(
+        self,
+        col: object,
+        unassigned_step: str = "",
+        lookback_days: int = 90,
+        now_ts: float | None = None,
+    ) -> int:
+        """Read `Again` (ease=1) reviews from Anki's SQLite `revlog` (includes AnkiMobile/AnkiDroid)."""
+        db = getattr(col, "db", None)
+        if db is None or not hasattr(db, "all"):
+            return 0
+        now = float(now_ts) if now_ts is not None else time.time()
+        min_ts = max(
+            now - max(1, int(lookback_days)) * 86400.0,
+            float(self._cleared_at.get("__all__", 0.0)),
+        )
+        since_ms = int(min_ts * 1000.0)
+        try:
+            rows = db.all(
+                "SELECT r.id, n.tags FROM revlog r "
+                "JOIN cards c ON c.id = r.cid "
+                "JOIN notes n ON n.id = c.nid "
+                "WHERE r.ease = 1 AND r.id >= ? "
+                "ORDER BY r.id ASC",
+                since_ms,
+            )
+        except Exception:
+            return 0
+        return self.import_revlog_rows(
+            rows or (),
+            unassigned_step=unassigned_step,
+            lookback_days=lookback_days,
+            now_ts=now,
+        )

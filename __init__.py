@@ -33,7 +33,7 @@ ADDON_DIR = Path(__file__).resolve().parent
 BROWSER_PROFILE_DIR = ADDON_DIR / "user_files" / "browser_profile"
 MISSED_QIDS_PATH = ADDON_DIR / "user_files" / "missed_qids.json"
 BUY_ME_A_COFFEE_URL = "https://buymeacoffee.com/sleepblacksheep"
-ADDON_VERSION = "0.1.16"
+ADDON_VERSION = "0.1.17"
 
 _tracker = MissedSessionTracker(storage_path=MISSED_QIDS_PATH)
 _browser_dock: UWorldBrowserDock | None = None
@@ -61,11 +61,28 @@ def _apply_tracker_window(cfg: dict[str, Any] | None = None) -> None:
     )
 
 
+def _sync_revlog_missed() -> None:
+    """Import synced Again (ease=1) reviews from Anki's revlog so mobile reviews count."""
+    cfg = _get_config()
+    if not bool(cfg.get("include_mobile_revlog", True)):
+        return
+    col = getattr(mw, "col", None)
+    if col is None:
+        return
+    unassigned_step = str(cfg.get("unassigned_qid_step", "")).strip().lower()
+    if not unassigned_step:
+        unassigned_step = str(cfg.get("study_exam", "")).strip().lower()
+    changed = _tracker.sync_from_collection(col, unassigned_step=unassigned_step)
+    if changed and _browser_dock is not None:
+        _browser_dock.refresh_missed_counts()
+
+
 def _save_config(new_config: dict[str, Any]) -> None:
     global _cached_config
     _cached_config = dict(new_config)
     mw.addonManager.writeConfig(__name__, _cached_config)
     _apply_tracker_window(_cached_config)
+    _sync_revlog_missed()
     _sync_chrome_bridge()
     if _browser_dock is not None:
         _browser_dock.refresh_bookmarks()  # Also updates missed-card badge & footer status
@@ -440,9 +457,11 @@ def _toggle_browser() -> None:
     opening = not dock.isVisible()
     dock.setVisible(opening)
     if opening:
+        _sync_revlog_missed()
         dock.ensure_initial_layout()
         dock.raise_()
         dock.ensure_browser_loaded()
+        dock.refresh_missed_counts()
     _sync_home_buttons_visibility()
 
 
@@ -956,7 +975,14 @@ def _init() -> None:
     close_hook = getattr(gui_hooks, "profile_will_close", None)
     if close_hook is not None and hasattr(close_hook, "append"):
         close_hook.append(_stop_chrome_bridge)
+    profile_open_hook = getattr(gui_hooks, "profile_did_open", None)
+    if profile_open_hook is not None and hasattr(profile_open_hook, "append"):
+        profile_open_hook.append(_sync_revlog_missed)
+    sync_done_hook = getattr(gui_hooks, "sync_did_finish", None)
+    if sync_done_hook is not None and hasattr(sync_done_hook, "append"):
+        sync_done_hook.append(_sync_revlog_missed)
     _apply_tracker_window()
+    _sync_revlog_missed()
     _sync_chrome_bridge()
 
 

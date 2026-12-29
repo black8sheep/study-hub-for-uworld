@@ -155,6 +155,68 @@ class TestSessionTracker(unittest.TestCase):
             t2.record_missed_tags(["#AK_Step2_v12::#UWorld::5555"], timestamp=5100.0)
             self.assertEqual(t2.get_qids("step2"), ["5555"])
 
+    def test_import_revlog_rows_and_clear_respect(self) -> None:
+        import tempfile
+        from pathlib import Path
+        from core.session_tracker import RESET_MANUAL
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "missed.json"
+            t = MissedSessionTracker(storage_path=path)
+            t.configure_window(mode=RESET_MANUAL)
+            now = 1_700_000_000.0
+
+            rows = [
+                # Too old (> 90 days) -> ignored
+                (int((now - 95 * 86400) * 1000), "#AK_Step2_v12::#UWorld::1000"),
+                # Mobile Step 2 review 1 hour ago
+                (int((now - 3600) * 1000), "#AK_Step2_v12::#UWorld::2001 other_tag"),
+                # Unassigned UWorld tag mapped to step1
+                (int((now - 1800) * 1000), "#UWorld::3001"),
+            ]
+            added = t.import_revlog_rows(rows, unassigned_step="step1", lookback_days=90, now_ts=now)
+            self.assertEqual(added, 2)
+            self.assertEqual(t.get_qids("step2", now_ts=now), ["2001"])
+            self.assertEqual(t.get_qids("step1", now_ts=now), ["3001"])
+
+            # Re-importing the exact same rows is idempotent (0 changes)
+            self.assertEqual(t.import_revlog_rows(rows, unassigned_step="step1", now_ts=now), 0)
+
+            # Clear Step 2 -> older revlog rows must NOT resurrect #2001 after reload!
+            t.clear("step2", now_ts=now)
+            t2 = MissedSessionTracker(storage_path=path)
+            t2.configure_window(mode=RESET_MANUAL)
+            self.assertEqual(t2.import_revlog_rows(rows, unassigned_step="step1", now_ts=now + 60), 0)
+            self.assertEqual(t2.get_qids("step2", now_ts=now + 60), [])
+
+            # A newer review AFTER clear DOES come in cleanly
+            newer = [(int((now + 120) * 1000), "#AK_Step2_v12::#UWorld::2002")]
+            self.assertEqual(t2.import_revlog_rows(newer, now_ts=now + 180), 1)
+            self.assertEqual(t2.get_qids("step2", now_ts=now + 180), ["2002"])
+
+    def test_sync_from_collection_queries_revlog(self) -> None:
+        from core.session_tracker import RESET_MANUAL
+
+        now = 1_700_000_000.0
+        captured: dict[str, object] = {}
+
+        class _FakeDB:
+            def all(self, sql: str, *args: object):
+                captured["sql"] = sql
+                captured["args"] = args
+                return [(int((now - 600) * 1000), "#AK_Step2_v12::#UWorld::7777")]
+
+        class _FakeCol:
+            db = _FakeDB()
+
+        t = MissedSessionTracker()
+        t.configure_window(mode=RESET_MANUAL)
+        count = t.sync_from_collection(_FakeCol(), unassigned_step="step2", lookback_days=30, now_ts=now)
+        self.assertEqual(count, 1)
+        self.assertIn("FROM revlog r", str(captured["sql"]))
+        self.assertIn("r.ease = 1", str(captured["sql"]))
+        self.assertEqual(t.get_qids("step2", now_ts=now), ["7777"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -431,6 +431,13 @@ class SettingsDialog(QDialog):
         _sync_window_inputs()
 
         win_box.addLayout(win_form)
+
+        self._include_mobile_revlog = QCheckBox(
+            "Include synced AnkiMobile / other-device Again reviews (from Anki revlog)"
+        )
+        self._include_mobile_revlog.setChecked(bool(self._config.get("include_mobile_revlog", True)))
+        win_box.addWidget(self._include_mobile_revlog)
+
         layout.addWidget(win_card)
         layout.addStretch(1)
         return page
@@ -785,6 +792,7 @@ class SettingsDialog(QDialog):
                     else 4
                 ),
                 "missed_custom_days": self._missed_custom_days.value(),
+                "include_mobile_revlog": self._include_mobile_revlog.isChecked(),
                 "unassigned_qid_step": str(self._unassigned_step.currentData() or ""),
                 "create_test_urls": {
                     "step1": self._ct_url_step1.text().strip(),
