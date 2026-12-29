@@ -272,6 +272,13 @@ def build_auto_open_library_script(study_exam: str = "") -> str:
       if (libLink) {
         window.__uwlibLibraryOpenedOnce = true;
         libLink.click();
+        for (const delay of [900, 2000]) {
+          setTimeout(() => {
+            if (isAlreadyInLibrary() && typeof window.__uwlibCollapseSidebars === "function") {
+              window.__uwlibCollapseSidebars(false);
+            }
+          }, delay);
+        }
         return true;
       }
       const toggleBtn = document.querySelector('a.toggle-btn[aria-label="Toggle navigation menu"]');
@@ -1341,19 +1348,14 @@ def build_auto_collapse_script(enabled: bool = True, hide_figures: bool = True) 
       if (isVisible(loader)) return false;
     }
 
-    // Confirm the Medical Library search bar and main article view are actually rendered.
-    // Note: Do NOT require article-left-content width >= 120px here — when all 3 sidebars are
-    // open inside a ~760px Anki pane (225 + 319 + 342 = 886px), UWorld squeezes it to 0px wide!
-    if (!findSearchInput()) return false;
-    const screen = document.querySelector("div.article-content-screen");
-    if (!screen || !hasLayoutBox(screen)) return false;
-    const screenRect = screen.getBoundingClientRect();
-    if (screenRect.width < 120 || screenRect.height < 80) return false;
-    const leftContent = document.querySelector("div.article-left-content");
-    if (!leftContent) return false;
-    const textLen = (leftContent.textContent || "").trim().length;
-    if (textLen < 40) return false;
-    return true;
+    // Do NOT require article-left-content text or wide screen width — when all 3 sidebars
+    // are open on cold start inside a narrow Anki pane, UWorld squeezes the article to 0px,
+    // and the landing/search view may have no article body yet. Closing the sidebars first
+    // is what makes the content readable!
+    const hasSearch = Boolean(findSearchInput());
+    const hasLeftToggle = Boolean(findLeftNavToggleButton());
+    const hasScreen = Boolean(document.querySelector("div.article-content-screen"));
+    return hasSearch || hasLeftToggle || hasScreen;
   }
 
   function triggerClick(el) {
@@ -1429,42 +1431,49 @@ def build_auto_collapse_script(enabled: bool = True, hide_figures: bool = True) 
       return;
     }
 
-    // Mark each sidebar attempted BEFORE clicking so an in-flight animation can never cause a double-toggle.
     // Collapse outer drawer FIRST so the inner navigator's coordinates aren't shifted by the outer drawer.
+    // Only latch each flag once its control exists in the DOM (or the drawer is confirmed closed) so
+    // cold-start Angular lazy rendering doesn't skip a sidebar that mounts a moment later.
     if (!STATE.outerAttempted) {
-      STATE.outerAttempted = true;
       if (isOuterSidebarOpen()) {
         const outerBtn = findOuterToggleButton();
         if (outerBtn && triggerClick(outerBtn)) {
+          STATE.outerAttempted = true;
           STATE.busyUntil = Date.now() + 550;
           STATE.seqTimer = setTimeout(runSequentialAutoCollapse, 600);
           return;
         }
+      } else if (findOuterToggleButton() || findLeftNavToggleButton()) {
+        STATE.outerAttempted = true;
       }
     }
 
     if (!STATE.innerAttempted) {
-      STATE.innerAttempted = true;
       if (isLeftNavigatorOpen()) {
         const leftBtn = findLeftNavToggleButton();
         if (leftBtn && triggerClick(leftBtn)) {
+          STATE.innerAttempted = true;
           STATE.busyUntil = Date.now() + 550;
           STATE.seqTimer = setTimeout(runSequentialAutoCollapse, 600);
           return;
         }
+      } else if (findLeftNavToggleButton()) {
+        STATE.innerAttempted = true;
       }
     }
 
     applyFocusStyles();
 
     if (!STATE.galleryAttempted && AUTO_HIDE_FIGURES) {
-      STATE.galleryAttempted = true;
       if (isGalleryOpen()) {
+        STATE.galleryAttempted = true;
         clickGalleryToggle(true, () => {
           centerMainContent();
         });
         STATE.busyUntil = Date.now() + 550;
         return;
+      } else if (document.querySelector("div.article-content-screen") && findGalleryToggleButton()) {
+        STATE.galleryAttempted = true;
       }
     }
 
@@ -1626,8 +1635,9 @@ def build_auto_collapse_script(enabled: bool = True, hide_figures: bool = True) 
         clearTimers();
         return;
       }
-      // Stop polling after 15s if the page never settles into an article layout.
-      if (Date.now() - STATE.watchStart > 15000) {
+      // Stop polling after 30s if the page never settles into a Medical Library layout
+      // (cold-start login -> Subscriptions -> QBank -> Library can take >15s).
+      if (Date.now() - STATE.watchStart > 30000) {
         clearTimers();
         return;
       }

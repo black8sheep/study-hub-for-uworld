@@ -1866,7 +1866,8 @@ class UWorldBrowserDock(QDockWidget):
             self._maybe_open_medical_library()
             if self._force_collapse_on_next_load and is_live_library_url(self._web_view.url().toString() if self._web_view else ""):
                 self._force_collapse_on_next_load = False
-                QTimer.singleShot(450, self._close_uworld_sidebars_only)
+                for delay_ms in (450, 1450, 2800):
+                    QTimer.singleShot(delay_ms, self._close_uworld_sidebars_only)
             else:
                 self._schedule_python_collapse()
             self._update_test_qid_polling()
@@ -1946,10 +1947,15 @@ class UWorldBrowserDock(QDockWidget):
             self._set_status("Redirected from ad page to UWorld Home.", "ok")
             return
 
-        # If user is already inside the real Medical Library, learn/refresh that live URL!
+        # If user is already inside the real Medical Library, learn/refresh that live URL
+        # and ensure auto-collapse runs on cold start even for Angular SPA transitions.
         if is_live_library_url(url_str):
+            first_entry = not self._auto_opened_library_once
             self._auto_opened_library_once = True
             self._learn_library_url(url_str)
+            if first_entry and bool(cfg.get("auto_collapse_uworld_sidebars", True)):
+                for delay_ms in (600, 1700, 3200):
+                    QTimer.singleShot(delay_ms, self._close_uworld_sidebars_only)
             return
 
         if self._auto_opened_library_once:
@@ -1967,6 +1973,11 @@ class UWorldBrowserDock(QDockWidget):
             saved_url = self._saved_library_bookmark_url()
             if saved_url and url_str.rstrip("/").lower() != saved_url.rstrip("/").lower():
                 self._auto_opened_library_once = True
+                if bool(cfg.get("auto_collapse_uworld_sidebars", True)):
+                    self._force_collapse_on_next_load = True
+                    self._last_collapse_url = ""
+                    for delay_ms in (1200, 2600, 4200):
+                        QTimer.singleShot(delay_ms, self._close_uworld_sidebars_only)
                 self._web_view.setUrl(QUrl(saved_url))
                 return
 
