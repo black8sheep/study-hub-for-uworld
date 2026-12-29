@@ -2,9 +2,9 @@
 
 # UHub — Study Hub for UWorld (Unofficial) — Public Edition
 
-[![Watch 65s Beginner Video Tutorial](docs/media/video_thumbnail.png)](https://black8sheep.github.io/study-hub-for-uworld/tutorial.html)
+[![UHub Beginner Tutorial](docs/media/video_thumbnail.png)](https://black8sheep.github.io/study-hub-for-uworld/)
 
-> **New to Anki?** **[▶ Watch the 65-second Beginner Video Tutorial online →](https://black8sheep.github.io/study-hub-for-uworld/tutorial.html)** *(real Anki screens + click sounds — or see [TUTORIAL.md](TUTORIAL.md)).*
+New to Anki? See the [beginner tutorial](https://black8sheep.github.io/study-hub-for-uworld/) or [written steps](TUTORIAL.md).
 
 > **Disclaimer:** This is an independent, unofficial community add-on for Anki. It is **not affiliated with, endorsed by, or sponsored by UWorld or Ankitects Pty Ltd**. You must hold your own active, paid UWorld subscription to sign in. This add-on **does not include, redistribute, copy, screenshot, or save copyrighted UWorld images or content**.
 
