@@ -17,12 +17,17 @@ from core.uworld_scripts import (
 
 
 class TestUWorldScripts(unittest.TestCase):
-    def test_compat_script_embeds_ua_without_faking_user_agent_data(self) -> None:
+    def test_compat_script_keeps_login_native_and_handles_apps_warning(self) -> None:
         ua = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/128.0.0.0 Safari/537.36"
         script = build_compat_script(ua)
         self.assertIn("Chrome/128.0.0.0", script)
-        self.assertNotIn("userAgentData", script)
         self.assertIn('"Google Inc."', script)
+        # Never hardcodes a stale Chrome version like 131
+        self.assertNotIn('"131"', script)
+        # Strictly gates userAgentData / warning handling to apps.uworld.com (after login)
+        self.assertIn(r"apps\.uworld\.com", script)
+        self.assertIn("the browser you are using is not supported by our platform", script)
+        self.assertIn('b.brand === "Chromium"', script)
 
     def test_auto_collapse_script_respects_enabled_flag(self) -> None:
         enabled_js = build_auto_collapse_script(enabled=True)

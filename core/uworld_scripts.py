@@ -60,10 +60,13 @@ def build_card_selection_script(debounce_ms: int = 450) -> str:
 
 
 def build_compat_script(ua: str) -> str:
-    """Keep JS navigator.userAgent/vendor consistent without faking navigator.userAgentData.
+    """Keep JS navigator UA/vendor consistent and prevent UWorld's unsupported-browser popup.
 
-    Overriding navigator.userAgentData with a hardcoded Chrome version causes Client Hint
-    mismatches against QtWebEngine's real Chromium sec-ch-ua headers and can break auth checks.
+    Leaves navigator.userAgentData untouched on login origins (www.uworld.com) so HTTP
+    Client Hints never mismatch during auth. On apps.uworld.com only, adds the "Google Chrome"
+    brand using QtWebEngine's OWN real Chromium version (never hardcoded), ensures window.chrome
+    exists, and auto-dismisses the specific "browser you are using is not supported" warning
+    dialog if it still appears.
     """
     escaped_ua = ua.replace("\\", "\\\\").replace('"', '\\"')
     return f"""
@@ -78,6 +81,100 @@ def build_compat_script(ua: str) -> str:
       configurable: true,
     }});
   }} catch (_e) {{}}
+
+  // Keep auth/login origins (www.uworld.com) completely native to avoid Client Hint mismatches.
+  if (!/(^|\\.)apps\\.uworld\\.com$/i.test(location.hostname)) return;
+
+  try {{
+    const nativeUad = navigator.userAgentData;
+    if (nativeUad && Array.isArray(nativeUad.brands)) {{
+      const hasChrome = nativeUad.brands.some((b) => b && b.brand === "Google Chrome");
+      if (!hasChrome) {{
+        const chromium = nativeUad.brands.find((b) => b && b.brand === "Chromium");
+        const realMajor = chromium && chromium.version ? String(chromium.version) : "";
+        if (realMajor) {{
+          const brands = nativeUad.brands.concat([{{ brand: "Google Chrome", version: realMajor }}]);
+          const proxyUad = {{
+            brands,
+            mobile: Boolean(nativeUad.mobile),
+            platform: nativeUad.platform || "",
+            async getHighEntropyValues(hints) {{
+              const base = typeof nativeUad.getHighEntropyValues === "function"
+                ? await nativeUad.getHighEntropyValues(hints)
+                : {{}};
+              const out = Object.assign({{}}, base);
+              if (Array.isArray(out.brands) && !out.brands.some((b) => b && b.brand === "Google Chrome")) {{
+                out.brands = out.brands.concat([{{ brand: "Google Chrome", version: realMajor }}]);
+              }}
+              if (Array.isArray(out.fullVersionList) && !out.fullVersionList.some((b) => b && b.brand === "Google Chrome")) {{
+                const chFull = out.fullVersionList.find((b) => b && b.brand === "Chromium");
+                out.fullVersionList = out.fullVersionList.concat([{{
+                  brand: "Google Chrome",
+                  version: chFull && chFull.version ? chFull.version : realMajor + ".0.0.0",
+                }}]);
+              }}
+              return out;
+            }},
+            toJSON() {{
+              return {{ brands, mobile: Boolean(nativeUad.mobile), platform: nativeUad.platform || "" }};
+            }},
+          }};
+          Object.defineProperty(navigator, 'userAgentData', {{
+            get: () => proxyUad,
+            configurable: true,
+          }});
+        }}
+      }}
+    }}
+  }} catch (_e) {{}}
+
+  try {{
+    if (typeof window.chrome === "undefined") {{
+      Object.defineProperty(window, "chrome", {{
+        value: {{ runtime: {{}}, app: {{}} }},
+        configurable: true,
+        writable: true,
+      }});
+    }}
+  }} catch (_e) {{}}
+
+  // Belt-and-suspenders: auto-dismiss ONLY UWorld's exact unsupported-browser warning modal.
+  const PHRASE = "the browser you are using is not supported by our platform";
+  let dismissed = false;
+  let observer = null;
+  function tryDismiss() {{
+    if (dismissed) return true;
+    const dialogs = document.querySelectorAll(
+      '[role="dialog"], mat-dialog-container, .modal-dialog, .modal-content, .cdk-overlay-pane, .swal2-popup'
+    );
+    for (const dlg of dialogs) {{
+      const text = (dlg.innerText || dlg.textContent || "").toLowerCase();
+      if (!text.includes(PHRASE)) continue;
+      const buttons = dlg.querySelectorAll("button, [role='button']");
+      for (const btn of buttons) {{
+        const label = (btn.innerText || btn.textContent || "").trim().toLowerCase();
+        if (label === "ok" || label === "close" || label === "got it") {{
+          dismissed = true;
+          btn.click();
+          if (observer) {{ observer.disconnect(); observer = null; }}
+          return true;
+        }}
+      }}
+    }}
+    return false;
+  }}
+  if (!tryDismiss()) {{
+    const startObs = () => {{
+      if (dismissed || !document.documentElement) return;
+      observer = new MutationObserver(() => {{ tryDismiss(); }});
+      observer.observe(document.documentElement, {{ childList: true, subtree: true }});
+      setTimeout(() => {{
+        if (observer) {{ observer.disconnect(); observer = null; }}
+      }}, 30000);
+    }};
+    if (document.documentElement) startObs();
+    else document.addEventListener("DOMContentLoaded", startObs, {{ once: true }});
+  }}
 }})();
 """
 
