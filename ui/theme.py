@@ -87,7 +87,6 @@ def build_sidebar_qss(t: PaletteTokens) -> str:
     QWidget#uwlib_root {{
       background: {t.surface};
       border-left: 1px solid {t.border_strong};
-      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif;
     }}
 
     QWidget#uwlib_toolbar_bar {{
@@ -346,7 +345,6 @@ def build_settings_qss(t: PaletteTokens) -> str:
     QDialog#uwlib_settings_dialog {{
       background: {t.surface};
       color: {t.text};
-      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif;
     }}
 
     QFrame.uwlib_card {{

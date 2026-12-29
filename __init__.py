@@ -33,7 +33,7 @@ ADDON_DIR = Path(__file__).resolve().parent
 BROWSER_PROFILE_DIR = ADDON_DIR / "user_files" / "browser_profile"
 MISSED_QIDS_PATH = ADDON_DIR / "user_files" / "missed_qids.json"
 BUY_ME_A_COFFEE_URL = "https://buymeacoffee.com/sleepblacksheep"
-ADDON_VERSION = "0.1.13"
+ADDON_VERSION = "0.1.14"
 
 _tracker = MissedSessionTracker(storage_path=MISSED_QIDS_PATH)
 _browser_dock: UWorldBrowserDock | None = None
@@ -409,20 +409,23 @@ def _is_dock_open() -> bool:
 
 
 def _sync_home_buttons_visibility() -> None:
-    """Hide the Deck Browser & Overview launch buttons while UHub is open."""
+    """Hide the Deck Browser, Overview, and Reviewer launch buttons while UHub is open."""
     show_js = "false" if _is_dock_open() else "true"
     script = (
         f"(() => {{"
         f"  const show = {show_js};"
         f"  window.__uwlibHomeBtnHidden = !show;"
-        f"  for (const id of ['uwlib-home-btn', 'uwlib-overview-btn']) {{"
+        f"  for (const id of ['uwlib-home-btn', 'uwlib-overview-btn', 'uwlib-reviewer-btn']) {{"
         f"    const el = document.getElementById(id);"
         f"    if (el) el.style.display = show ? (el.dataset.uwDisplay || 'inline-block') : 'none';"
         f"  }}"
         f"}})();"
     )
-    for attr in ("deckBrowser", "overview"):
-        view = getattr(mw, attr, None)
+    views = [getattr(mw, "deckBrowser", None), getattr(mw, "overview", None)]
+    reviewer = getattr(mw, "reviewer", None)
+    if reviewer is not None:
+        views.append(getattr(reviewer, "bottom", None))
+    for view in views:
         web = getattr(view, "web", None) if view is not None else None
         if web is not None and hasattr(web, "eval"):
             try:
@@ -607,35 +610,94 @@ def _on_reviewer_did_answer_card(reviewer: Any, card: Any, ease: int) -> None:
         _browser_dock.refresh_missed_counts(added=added)
 
 
+def _is_night_mode() -> bool:
+    try:
+        from aqt.theme import theme_manager
+
+        return bool(getattr(theme_manager, "night_mode", False))
+    except Exception:
+        return False
+
+
+def _uhub_button_palette() -> tuple[str, str, str, str]:
+    """Return (bg, fg, border, hover_bg) matching Anki's native More button in both themes."""
+    if _is_night_mode():
+        return ("#3d4454", "#f1f5f9", "#4e5668", "#4b5365")
+    return ("#ffffff", "#1f2937", "#cbd5e1", "#f1f5f9")
+
+
+def _sync_home_buttons_theme() -> None:
+    """Update UHub launch button colors live when Anki switches between light & dark mode."""
+    bg, fg, border, hover = _uhub_button_palette()
+    script = (
+        f"(() => {{"
+        f"  for (const id of ['uwlib-home-btn', 'uwlib-overview-btn', 'uwlib-reviewer-btn']) {{"
+        f"    const el = document.getElementById(id);"
+        f"    if (!el) continue;"
+        f"    el.style.background = '{bg}';"
+        f"    el.style.color = '{fg}';"
+        f"    el.style.borderColor = '{border}';"
+        f"    el.dataset.uwBg = '{bg}';"
+        f"    el.dataset.uwHover = '{hover}';"
+        f"  }}"
+        f"}})();"
+    )
+    views = [getattr(mw, "deckBrowser", None), getattr(mw, "overview", None)]
+    reviewer = getattr(mw, "reviewer", None)
+    if reviewer is not None:
+        views.append(getattr(reviewer, "bottom", None))
+    for view in views:
+        web = getattr(view, "web", None) if view is not None else None
+        if web is not None and hasattr(web, "eval"):
+            try:
+                web.eval(script)
+            except Exception:
+                pass
+
+
 def _on_theme_changed() -> None:
     if _browser_dock is not None:
         _browser_dock.apply_theme()
+    _sync_home_buttons_theme()
 
 
 def _home_button_style(position_css: str) -> str:
-    hidden_css = "display:none; " if _is_dock_open() else ""
+    hidden_css = "display:none; " if _is_dock_open() else "display:inline-flex; "
+    bg, fg, border, _hover = _uhub_button_palette()
     return (
         f"{hidden_css}{position_css}"
-        "background:#0284c7; color:#ffffff; border:none; border-radius:999px; "
-        "padding:6px 14px; font-size:12px; font-weight:600; cursor:pointer; "
-        "white-space:nowrap; letter-spacing:0.01em; "
-        "box-shadow:0 2px 6px rgba(2,132,199,0.35); "
+        "align-items:center; justify-content:center; gap:6px; "
+        f"background:{bg}; color:{fg}; border:1px solid {border}; border-radius:6px; "
+        "padding:4px 11px; font-family:inherit; font-size:13px; font-weight:400; line-height:1.25; cursor:pointer; "
+        "white-space:nowrap; letter-spacing:0.01em; vertical-align:middle; "
         "transition:background 0.15s ease;"
     )
 
 
+def _uhub_button_inner_html() -> str:
+    logo_url = _get_logo_data_url()
+    logo_html = (
+        f'<img src="{logo_url}" alt="" '
+        'style="width:15px;height:15px;display:inline-block;flex:0 0 15px;vertical-align:middle;" />'
+        if logo_url
+        else ""
+    )
+    return f"<span>UHub</span>{logo_html}"
+
+
 def _on_deck_browser_will_render_content(deck_browser: Any, content: Any) -> None:
-    """Place a sleek 'Open UHub' button immediately to the right of the deck settings gear icon."""
+    """Place a sleek 'UHub [logo]' button immediately to the right of the deck settings gear icon."""
     style = _home_button_style("position:absolute; top:14px; right:18px; z-index:999; ")
     hidden_flag = "true" if _is_dock_open() else "false"
+    bg, _fg, _border, hover = _uhub_button_palette()
     button_html = (
-        '<button id="uwlib-home-btn" type="button" data-uw-display="inline-block" '
+        f'<button id="uwlib-home-btn" type="button" data-uw-display="inline-flex" data-uw-bg="{bg}" data-uw-hover="{hover}" '
         'onclick="pycmd(\'uwlib_toggle\'); return false;" '
         'title="Open UHub (Ctrl+Shift+U)" '
         f'style="{style}" '
-        'onmouseover="this.style.background=\'#0369a1\'" '
-        'onmouseout="this.style.background=\'#0284c7\'">'
-        "Open UHub"
+        'onmouseover="this.style.background=this.dataset.uwHover" '
+        'onmouseout="this.style.background=this.dataset.uwBg">'
+        f"{_uhub_button_inner_html()}"
         "</button>"
         "<script>"
         "(() => {"
@@ -643,15 +705,15 @@ def _on_deck_browser_will_render_content(deck_browser: Any, content: Any) -> Non
         "  function positionBtn() {"
         "    const btn = document.getElementById('uwlib-home-btn');"
         "    if (!btn) return;"
-        "    btn.style.display = window.__uwlibHomeBtnHidden ? 'none' : 'inline-block';"
+        "    btn.style.display = window.__uwlibHomeBtnHidden ? 'none' : 'inline-flex';"
         "    if (window.__uwlibHomeBtnHidden) return;"
         "    const gear = document.querySelector('tr.deck td.optscol a, tr.deck td.opts a, td.optscol a, td.opts a, tr.deck td.optscol, td.optscol');"
         "    if (!gear) return;"
         "    const gr = gear.getBoundingClientRect();"
         "    const row = gear.closest ? gear.closest('tr') : null;"
         "    const anchorRight = row ? Math.max(gr.right, row.getBoundingClientRect().right) : gr.right;"
-        "    const bw = btn.offsetWidth || 132;"
-        "    const bh = btn.offsetHeight || 28;"
+        "    const bw = btn.offsetWidth || 84;"
+        "    const bh = btn.offsetHeight || 26;"
         "    const maxLeft = Math.max(8, window.innerWidth - bw - 10);"
         "    const left = Math.min(anchorRight + 14, maxLeft);"
         "    const top = Math.max(6, gr.top + (gr.height - bh) / 2 + window.scrollY);"
@@ -671,18 +733,19 @@ def _on_deck_browser_will_render_content(deck_browser: Any, content: Any) -> Non
 
 
 def _on_overview_will_render_content(overview: Any, content: Any) -> None:
-    """Place 'Open UHub' right below Smart Search (AnkiHub) or Study Now on the Deck Overview screen."""
+    """Place 'UHub [logo]' right below Smart Search (AnkiHub) or Study Now on the Deck Overview screen."""
     style = _home_button_style("margin:7px auto 0; ")
     hidden_flag = "true" if _is_dock_open() else "false"
+    bg, _fg, _border, hover = _uhub_button_palette()
     button_html = (
         '<div id="uwlib-overview-wrap" style="text-align:center;">'
-        '<button id="uwlib-overview-btn" type="button" data-uw-display="inline-block" '
+        f'<button id="uwlib-overview-btn" type="button" data-uw-display="inline-flex" data-uw-bg="{bg}" data-uw-hover="{hover}" '
         'onclick="pycmd(\'uwlib_toggle\'); return false;" '
         'title="Open UHub (Ctrl+Shift+U)" '
         f'style="{style}" '
-        'onmouseover="this.style.background=\'#0369a1\'" '
-        'onmouseout="this.style.background=\'#0284c7\'">'
-        "Open UHub"
+        'onmouseover="this.style.background=this.dataset.uwHover" '
+        'onmouseout="this.style.background=this.dataset.uwBg">'
+        f"{_uhub_button_inner_html()}"
         "</button>"
         "</div>"
         "<script>"
@@ -692,7 +755,7 @@ def _on_overview_will_render_content(overview: Any, content: Any) -> None:
         "    const wrap = document.getElementById('uwlib-overview-wrap');"
         "    const btn = document.getElementById('uwlib-overview-btn');"
         "    if (!wrap || !btn) return;"
-        "    btn.style.display = window.__uwlibHomeBtnHidden ? 'none' : 'inline-block';"
+        "    btn.style.display = window.__uwlibHomeBtnHidden ? 'none' : 'inline-flex';"
         "    const controls = Array.from(document.querySelectorAll('button, a'));"
         "    const smart = controls.find(el => el.id !== 'uwlib-overview-btn' && /smart\\s*search/i.test((el.textContent || '').trim()));"
         "    const study = document.getElementById('study') || controls.find(el => el.id !== 'uwlib-overview-btn' && /^study\\s*now$/i.test((el.textContent || '').trim()));"
@@ -716,11 +779,92 @@ def _on_overview_will_render_content(overview: Any, content: Any) -> None:
         content.table += button_html
 
 
+_LOGO_DATA_URL_CACHE: str | None = None
+
+
+def _get_logo_data_url() -> str:
+    """Return a cached base64 data URI for the UHub earth+star logo."""
+    global _LOGO_DATA_URL_CACHE
+    if _LOGO_DATA_URL_CACHE is not None:
+        return _LOGO_DATA_URL_CACHE
+    try:
+        import base64
+
+        logo_path = Path(__file__).resolve().parent / "assets" / "addon_logo.png"
+        if logo_path.exists():
+            encoded = base64.b64encode(logo_path.read_bytes()).decode("ascii")
+            _LOGO_DATA_URL_CACHE = f"data:image/png;base64,{encoded}"
+            return _LOGO_DATA_URL_CACHE
+    except Exception:
+        pass
+    _LOGO_DATA_URL_CACHE = ""
+    return ""
+
+
+def _on_webview_will_set_content(web_content: Any, context: Any) -> None:
+    """Add a sleek 'UHub [logo]' button to the right of 'More ▾' on the reviewer bottom bar."""
+    reviewer = getattr(mw, "reviewer", None)
+    bottom = getattr(reviewer, "bottom", None) if reviewer is not None else None
+    is_bottom = (bottom is not None and context is bottom) or (
+        context is not None and context.__class__.__name__ == "ReviewerBottomBar"
+    )
+    if not is_bottom:
+        return
+    if not hasattr(web_content, "body") or not isinstance(web_content.body, str):
+        return
+
+    hidden_flag = "true" if _is_dock_open() else "false"
+    display_css = "none" if _is_dock_open() else "inline-flex"
+    bg, fg, border, hover = _uhub_button_palette()
+    button_html = (
+        f'<button id="uwlib-reviewer-btn" type="button" data-uw-display="inline-flex" data-uw-bg="{bg}" data-uw-hover="{hover}" '
+        'onclick="pycmd(\'uwlib_toggle\'); return false;" '
+        'title="Open UHub (Ctrl+Shift+U)" '
+        f'style="display:{display_css}; align-items:center; justify-content:center; gap:6px; white-space:nowrap; '
+        f"margin-left:8px; padding:4px 10px; font-family:inherit; font-size:13px; font-weight:400; line-height:1.25; "
+        f"vertical-align:middle; color:{fg}; background:{bg}; border:1px solid {border}; border-radius:6px; "
+        'cursor:pointer; transition:background 0.15s ease;" '
+        'onmouseover="this.style.background=this.dataset.uwHover" '
+        'onmouseout="this.style.background=this.dataset.uwBg">'
+        f"{_uhub_button_inner_html()}"
+        "</button>"
+        "<script>"
+        "(() => {"
+        f"  window.__uwlibHomeBtnHidden = {hidden_flag};"
+        "  function placeReviewerBtn() {"
+        "    const btn = document.getElementById('uwlib-reviewer-btn');"
+        "    if (!btn) return;"
+        "    btn.style.display = window.__uwlibHomeBtnHidden ? 'none' : 'inline-flex';"
+        "    const buttons = Array.from(document.querySelectorAll('button'));"
+        "    const moreBtn = buttons.find(b => b.id !== 'uwlib-reviewer-btn' && "
+        "      ((b.getAttribute('onclick') || '').includes(\"pycmd('more')\") || /^more\\b/i.test((b.textContent || '').trim())));"
+        "    if (!moreBtn || !moreBtn.parentNode) return;"
+        "    moreBtn.parentNode.style.whiteSpace = 'nowrap';"
+        "    const cs = window.getComputedStyle(moreBtn);"
+        "    if (cs.fontFamily) btn.style.fontFamily = cs.fontFamily;"
+        "    if (cs.fontSize) btn.style.fontSize = cs.fontSize;"
+        "    if (cs.fontWeight) btn.style.fontWeight = cs.fontWeight;"
+        "    if (moreBtn.nextSibling !== btn) {"
+        "      moreBtn.parentNode.insertBefore(btn, moreBtn.nextSibling);"
+        "    }"
+        "  }"
+        "  placeReviewerBtn();"
+        "  setTimeout(placeReviewerBtn, 60);"
+        "  setTimeout(placeReviewerBtn, 250);"
+        "})();"
+        "</script>"
+    )
+    web_content.body += button_html
+
+
 def _init() -> None:
     _register_menu_and_shortcuts()
     gui_hooks.card_will_show.append(_on_card_will_show)
     gui_hooks.webview_did_receive_js_message.append(_on_js_message)
     gui_hooks.webview_will_show_context_menu.append(_on_webview_context_menu)
+    web_content_hook = getattr(gui_hooks, "webview_will_set_content", None)
+    if web_content_hook is not None and hasattr(web_content_hook, "append"):
+        web_content_hook.append(_on_webview_will_set_content)
     deck_hook = getattr(gui_hooks, "deck_browser_will_render_content", None)
     if deck_hook is not None and hasattr(deck_hook, "append"):
         deck_hook.append(_on_deck_browser_will_render_content)

@@ -448,41 +448,6 @@ class UWorldBrowserDock(QDockWidget):
         footer_row.addWidget(self._status_dot)
         footer_row.addWidget(self._status_label, stretch=1)
 
-        # Subtle, non-intrusive study-break game icon links tucked in the bottom-right footer
-        assets_dir = Path(__file__).resolve().parent.parent / "assets"
-        break_games = (
-            (
-                "Black Sheep — Daily neuropsychiatry trivia",
-                "https://sleepblacksheep.org/?utm_source=anki_addon&utm_medium=footer&utm_campaign=study_hub",
-                "black_sheep.png",
-            ),
-            (
-                "Constellation — Daily medical syndrome trivia",
-                "https://medconstellation.org/?utm_source=anki_addon&utm_medium=footer&utm_campaign=study_hub",
-                "constellation.png",
-            ),
-            (
-                "Gram Slam — First-person antibiotic game",
-                "https://gramslam.org/?utm_source=anki_addon&utm_medium=footer&utm_campaign=study_hub",
-                "gramslam.png",
-            ),
-        )
-        present_games = [(tip, url, assets_dir / fname) for tip, url, fname in break_games if (assets_dir / fname).exists()]
-        if present_games:
-            break_lbl = QLabel("Break:", footer)
-            break_lbl.setObjectName("uwlib_status_text")
-            footer_row.addWidget(break_lbl)
-            for tip, url, icon_path in present_games:
-                gbtn = QToolButton(footer)
-                gbtn.setIcon(QIcon(str(icon_path)))
-                gbtn.setIconSize(QSize(18, 18))
-                gbtn.setToolTip(tip)
-                gbtn.setProperty("class", "uwlib_game_btn")
-                gbtn.setFixedSize(24, 24)
-                gbtn.setCursor(Qt.CursorShape.PointingHandCursor)
-                gbtn.clicked.connect(lambda _checked=False, target=url: openLink(target))
-                footer_row.addWidget(gbtn)
-
         root_layout.addWidget(footer)
 
         self.refresh_missed_counts()
