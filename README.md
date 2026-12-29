@@ -44,6 +44,7 @@
 1. **Inside UHub (no extension needed):** Open any finished UWorld **Test Results** page inside UHub and click **Find Cards ▾ → Convert Set to Study Deck…** (auto-detects all QIDs and separates **All** vs **Incorrect**).
 2. **From any browser (Chrome / Safari / Arc / Firefox — no extension needed):** On UWorld's **Test Results** page, click **Question List**, copy the comma-separated QIDs, and open **Anki → `Tools → UHub → Convert UWorld Set to Deck…`** (auto-reads your clipboard).
 3. **1-click Chrome extension (`UHub Bridge` — free, no Chrome Web Store needed):**
+   ![Install UHub Bridge in Chrome](docs/screenshots/screenshot_6_chrome_install.png)
    1. Download and unzip `study_hub_chrome_extension.zip` from [GitHub Releases](https://github.com/black8sheep/study-hub-for-uworld/releases/latest) (or use the `chrome_extension/` folder in this repo).
    2. Open `chrome://extensions`, toggle **Developer mode**, click **Load unpacked**, and pick the unzipped folder.
    3. With Anki open, open a finished UWorld **Test Results** page (or active test tab) in Chrome, click **UHub Bridge**, choose **All** or **Incorrect**, and click **Send to Anki**.
