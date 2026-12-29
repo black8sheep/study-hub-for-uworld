@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import sys
 from urllib.parse import quote_plus, urlparse
 
@@ -44,6 +45,13 @@ def is_broken_placeholder_url(url: str) -> bool:
     if parsed.netloc == "medical.uworld.com" and "/medical-library" in parsed.path:
         return True
     return False
+
+
+def sanitize_qtwebengine_ua(raw_ua: str) -> str:
+    """Strip only the QtWebEngine/<version> token so the real Chromium version stays consistent."""
+    cleaned = re.sub(r"\s*QtWebEngine/\S+", "", (raw_ua or "").strip())
+    cleaned = re.sub(r"\s{2,}", " ", cleaned).strip()
+    return cleaned
 
 
 def default_browser_user_agent(platform: str | None = None) -> str:

@@ -17,11 +17,11 @@ from core.uworld_scripts import (
 
 
 class TestUWorldScripts(unittest.TestCase):
-    def test_compat_script_embeds_ua_and_chrome_major_version(self) -> None:
+    def test_compat_script_embeds_ua_without_faking_user_agent_data(self) -> None:
         ua = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/128.0.0.0 Safari/537.36"
         script = build_compat_script(ua)
-        self.assertIn('Chrome/128.0.0.0', script)
-        self.assertIn('version: "128"', script)
+        self.assertIn("Chrome/128.0.0.0", script)
+        self.assertNotIn("userAgentData", script)
         self.assertIn('"Google Inc."', script)
 
     def test_auto_collapse_script_respects_enabled_flag(self) -> None:

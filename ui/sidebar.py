@@ -58,6 +58,7 @@ from ..core.url_utils import (
     is_safe_web_url,
     normalize_url_or_query,
     parse_bookmarks,
+    sanitize_qtwebengine_ua,
 )
 from ..core.uworld_scripts import (
     AUTO_COLLAPSE_SCRIPT_NAME,
@@ -135,8 +136,27 @@ def _make_pill_group(parent: QWidget) -> tuple[QWidget, QHBoxLayout]:
 class _SafeWebEnginePage(QWebEnginePage if _WEBENGINE_AVAILABLE else object):  # type: ignore[misc]
     """Keeps navigation and target=_blank links inside the same pane."""
 
+    def __init__(self, *args, on_auth_hint: Callable[[str], None] | None = None, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self._on_auth_hint = on_auth_hint
+
     def createWindow(self, _window_type):  # type: ignore[override]
         return self
+
+    def javaScriptConsoleMessage(self, level, message, _line_number, _source_id):  # type: ignore[override]
+        if self._on_auth_hint is None:
+            return
+        try:
+            url_str = self.url().toString().lower()
+        except Exception:
+            return
+        if "/login" not in url_str:
+            return
+        msg_l = str(message or "").lower()
+        # Non-sensitive HTTP status detection only — never logs credentials, emails, or tokens.
+        if any(tok in msg_l for tok in ("401", "403", "unable to authenticate", "unauthorized")):
+            status = "403" if "403" in msg_l else ("401" if "401" in msg_l else "auth")
+            self._on_auth_hint(f"UWorld auth rejected ({status}) — try Settings → Advanced → Clear Cookies & Cache.")
 
 
 class UWorldBrowserDock(QDockWidget):
@@ -368,11 +388,20 @@ class UWorldBrowserDock(QDockWidget):
                 cookie_policy = QWebEngineProfile.ForcePersistentCookies  # type: ignore[attr-defined]
             self._profile.setPersistentCookiesPolicy(cookie_policy)
 
+            # Capture QtWebEngine's real native UA BEFORE mutating it so we only strip QtWebEngine/*.
+            try:
+                self._native_ua = str(self._profile.httpUserAgent() or "")
+            except Exception:
+                self._native_ua = ""
             # Configure profile UA, scripts, and flags ONCE before creating the page/view.
             self._apply_profile_settings()
 
             self._web_view = QWebEngineView(self._root)
-            page = _SafeWebEnginePage(self._profile, self._web_view)
+            page = _SafeWebEnginePage(
+                self._profile,
+                self._web_view,
+                on_auth_hint=lambda msg: self._set_status(msg, "error"),
+            )
             self._web_view.setPage(page)
 
             self._apply_page_settings()
@@ -572,11 +601,12 @@ class UWorldBrowserDock(QDockWidget):
         if self._profile is None:
             return
         compat_enabled = bool(cfg.get("use_compatible_user_agent", True))
-        target_ua = (
-            (str(cfg.get("custom_user_agent", "")).strip() or default_browser_user_agent())
-            if compat_enabled
-            else ""
-        )
+        custom_ua = str(cfg.get("custom_user_agent", "")).strip()
+        if compat_enabled:
+            native_ua = getattr(self, "_native_ua", "")
+            target_ua = custom_ua or sanitize_qtwebengine_ua(native_ua) or default_browser_user_agent()
+        else:
+            target_ua = ""
         # Skip mutating profile UA/scripts when unchanged to avoid QtWebEngine compositor flicker.
         prev_ua = getattr(self, "_applied_ua", None)
         if prev_ua != target_ua:
@@ -778,6 +808,22 @@ class UWorldBrowserDock(QDockWidget):
 
         self._web_view.page().runJavaScript(build_in_app_search_call(clean), _on_result)
         return True
+
+    def clear_browser_data(self) -> None:
+        """Clear stale UWorld cookies and HTTP cache without touching Keychain login."""
+        if self._profile is not None:
+            try:
+                self._profile.cookieStore().deleteAllCookies()
+            except Exception:
+                pass
+            try:
+                self._profile.clearHttpCache()
+            except Exception:
+                pass
+        if self._web_view is not None:
+            self._web_view.setUrl(QUrl(self._home_url()))
+        self._set_status("Cleared cookies & cache — please sign in again.", "ok")
+        tooltip("Cleared UHub cookies & cache")
 
     def go_home(self) -> None:
         self._cancel_create_test_job()

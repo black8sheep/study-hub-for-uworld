@@ -116,6 +116,7 @@ class SettingsDialog(QDialog):
         config: dict,
         on_save: Callable[[dict], None],
         bridge_status: str = "",
+        on_clear_browser_data: Callable[[], None] | None = None,
     ) -> None:
         super().__init__(parent)
         self.setObjectName("uwlib_settings_dialog")
@@ -125,6 +126,7 @@ class SettingsDialog(QDialog):
         self._config = dict(config)
         self._on_save = on_save
         self._bridge_status = bridge_status
+        self._on_clear_browser_data = on_clear_browser_data
         self.setStyleSheet(build_settings_qss(get_tokens(parent)))
         self._build_ui()
 
@@ -643,6 +645,17 @@ class SettingsDialog(QDialog):
         self._ct_url_step3 = QLineEdit(str(ct_urls.get("step3", "")))
         self._ct_url_step3.setPlaceholderText("Pin via Create Test ▾")
         form.addRow("Step 3 Create URL:", self._ct_url_step3)
+
+        if self._on_clear_browser_data is not None:
+            clear_row = QHBoxLayout()
+            clear_hint = QLabel("Fix login loops by clearing stale cookies & cache:", adv_card)
+            clear_hint.setProperty("class", "uwlib_helper")
+            clear_row.addWidget(clear_hint, stretch=1)
+            clear_btn = QPushButton("Clear Cookies & Cache", adv_card)
+            clear_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            clear_btn.clicked.connect(self._on_clear_browser_data)
+            clear_row.addWidget(clear_btn)
+            form.addRow(clear_row)
 
         adv_box.addLayout(form)
         layout.addWidget(adv_card)

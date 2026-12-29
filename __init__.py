@@ -33,7 +33,7 @@ ADDON_DIR = Path(__file__).resolve().parent
 BROWSER_PROFILE_DIR = ADDON_DIR / "user_files" / "browser_profile"
 MISSED_QIDS_PATH = ADDON_DIR / "user_files" / "missed_qids.json"
 BUY_ME_A_COFFEE_URL = "https://buymeacoffee.com/sleepblacksheep"
-ADDON_VERSION = "0.1.11"
+ADDON_VERSION = "0.1.12"
 
 _tracker = MissedSessionTracker(storage_path=MISSED_QIDS_PATH)
 _browser_dock: UWorldBrowserDock | None = None
@@ -519,6 +519,11 @@ def _on_webview_context_menu(webview: Any, menu: Any) -> None:
     action.triggered.connect(_trigger)
 
 
+def _clear_browser_data() -> None:
+    dock = _ensure_browser()
+    dock.clear_browser_data()
+
+
 def _open_settings() -> None:
     """Open Settings as a non-modal standalone window to prevent macOS QtWebEngine blackouts."""
     global _settings_dialog
@@ -534,6 +539,7 @@ def _open_settings() -> None:
         config=_get_config(),
         on_save=_save_config,
         bridge_status=_bridge_status_text(),
+        on_clear_browser_data=_clear_browser_data,
     )
     dialog.setWindowFlag(Qt.WindowType.Window, True)
     dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)

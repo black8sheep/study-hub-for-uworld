@@ -60,10 +60,12 @@ def build_card_selection_script(debounce_ms: int = 450) -> str:
 
 
 def build_compat_script(ua: str) -> str:
-    """Keep JS navigator UA/vendor/Client Hints consistent with the configured Chrome UA."""
+    """Keep JS navigator.userAgent/vendor consistent without faking navigator.userAgentData.
+
+    Overriding navigator.userAgentData with a hardcoded Chrome version causes Client Hint
+    mismatches against QtWebEngine's real Chromium sec-ch-ua headers and can break auth checks.
+    """
     escaped_ua = ua.replace("\\", "\\\\").replace('"', '\\"')
-    match = re.search(r"Chrome/(\d+)", ua)
-    major = match.group(1) if match else "131"
     return f"""
 (() => {{
   try {{
@@ -75,28 +77,6 @@ def build_compat_script(ua: str) -> str:
       get: () => "Google Inc.",
       configurable: true,
     }});
-    if (navigator.userAgentData && navigator.userAgentData.brands) {{
-      const brands = [
-        {{ brand: "Google Chrome", version: "{major}" }},
-        {{ brand: "Chromium", version: "{major}" }},
-        {{ brand: "Not_A Brand", version: "24" }},
-      ];
-      Object.defineProperty(navigator, 'userAgentData', {{
-        get: () => ({{
-          brands,
-          mobile: false,
-          platform: navigator.platform || "macOS",
-          getHighEntropyValues: async () => ({{
-            brands,
-            mobile: false,
-            platform: navigator.platform || "macOS",
-            fullVersionList: brands.map(b => ({{ brand: b.brand, version: b.version + ".0.0.0" }})),
-          }}),
-          toJSON: () => ({{ brands, mobile: false, platform: navigator.platform || "macOS" }}),
-        }}),
-        configurable: true,
-      }});
-    }}
   }} catch (_e) {{}}
 }})();
 """
@@ -845,6 +825,7 @@ def build_login_autofill_script(username: str, password: str) -> str:
     }
     input.dispatchEvent(new Event("input", { bubbles: true }));
     input.dispatchEvent(new Event("change", { bubbles: true }));
+    input.dispatchEvent(new Event("blur", { bubbles: true }));
   }
 
   function tryFill() {

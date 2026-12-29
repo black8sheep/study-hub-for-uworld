@@ -14,6 +14,7 @@ from core.url_utils import (
     normalize_url_or_query,
     parse_bookmarks,
     parse_bookmarks_text,
+    sanitize_qtwebengine_ua,
 )
 
 
@@ -95,6 +96,16 @@ class TestUrlUtils(unittest.TestCase):
         self.assertGreater(uworld_rect[2], anki_rect[2])
         self.assertEqual(uworld_rect[0], anki_rect[2] + 10)
         self.assertEqual(anki_rect[2] + 10 + uworld_rect[2], 1600)
+
+    def test_sanitize_qtwebengine_ua_preserves_chromium_version(self) -> None:
+        raw = (
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
+            "(KHTML, like Gecko) QtWebEngine/6.8.1 Chrome/122.0.6261.171 Safari/537.36"
+        )
+        cleaned = sanitize_qtwebengine_ua(raw)
+        self.assertNotIn("QtWebEngine", cleaned)
+        self.assertIn("Chrome/122.0.6261.171", cleaned)
+        self.assertEqual(sanitize_qtwebengine_ua(""), "")
 
     def test_is_live_library_url(self) -> None:
         self.assertTrue(
