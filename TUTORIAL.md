@@ -2,9 +2,12 @@
 
 New to Anki or UHub? This quick walkthrough shows **every real click inside Anki 26.09.5** — from installing via **`Tools → Add-ons`** to using UHub side-by-side while studying.
 
-> ### **[⬇ Download / Play Full HD Video with Sound (`uhub_beginner_tutorial.mp4`, 2.0 MB)](https://raw.githubusercontent.com/black8sheep/study-hub-for-uworld/main/docs/media/uhub_beginner_tutorial.mp4)**
+> ### **[▶ Watch Online (Streaming HD + Sound — No Download)](https://black8sheep.github.io/study-hub-for-uworld/tutorial.html)**
+> *Or [download the `.mp4` file (2.0 MB)](https://raw.githubusercontent.com/black8sheep/study-hub-for-uworld/main/docs/media/uhub_beginner_tutorial.mp4).*
 
-![Watch 65s Beginner Video Tutorial](docs/media/uhub_tutorial_preview.gif)
+[![Watch 65s Beginner Video Tutorial](docs/media/video_thumbnail.png)](https://black8sheep.github.io/study-hub-for-uworld/tutorial.html)
+
+![UHub beginner walkthrough preview](docs/media/uhub_tutorial_preview.gif)
 
 ---
 

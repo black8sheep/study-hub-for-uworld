@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>UHub for Anki — Beginner Video Tutorial</title>
+  <meta name="description" content="65-second beginner walkthrough showing how to install and use UHub inside Anki with real Anki 26.09.5 screens." />
+  <link rel="icon" type="image/png" href="media/addon_logo.png" />
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      min-height: 100vh;
+      background: radial-gradient(circle at 20% 10%, #172d4d 0%, #0b1220 55%, #070b14 100%);
+      color: #f1f5f9;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Roboto, sans-serif;
+      line-height: 1.5;
+      padding: 28px 18px 48px;
+    }
+    .wrap { max-width: 960px; margin: 0 auto; display: flex; flex-direction: column; gap: 22px; }
+    header { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+    .brand { display: flex; align-items: center; gap: 14px; }
+    .brand img { width: 48px; height: 48px; }
+    .brand h1 { font-size: 24px; font-weight: 800; letter-spacing: -0.02em; color: #f8fafc; }
+    .brand p { font-size: 13.5px; color: #94a3b8; }
+    .code-box {
+      display: flex; align-items: center; gap: 10px;
+      background: #0f172a; border: 1.5px solid #38bdf8; border-radius: 999px;
+      padding: 7px 8px 7px 16px; font-size: 13.5px; color: #cbd5e1;
+    }
+    .code-box strong {
+      font-family: ui-monospace, SFMono-Regular, monospace; color: #fbbf24; font-size: 16px; letter-spacing: 0.04em;
+    }
+    .copy-btn {
+      background: #0284c7; color: #fff; border: none; border-radius: 999px;
+      padding: 6px 14px; font-size: 12.5px; font-weight: 700; cursor: pointer;
+    }
+    .copy-btn:hover { background: #0369a1; }
+    .player-card {
+      background: #0f172a; border: 1.5px solid #334155; border-radius: 16px;
+      overflow: hidden; box-shadow: 0 24px 60px rgba(0,0,0,0.55);
+    }
+    video { display: block; width: 100%; height: auto; aspect-ratio: 16 / 9; background: #000; }
+    .steps-card {
+      background: rgba(15, 23, 42, 0.85); border: 1px solid #26354d; border-radius: 16px;
+      padding: 22px 24px;
+    }
+    .steps-card h2 { font-size: 17px; font-weight: 800; margin-bottom: 14px; color: #f8fafc; }
+    ol { list-style: none; display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }
+    li {
+      background: #162033; border: 1px solid #26354d; border-radius: 11px; padding: 12px 14px;
+      font-size: 13.5px; color: #cbd5e1;
+    }
+    li b { color: #f8fafc; }
+    li span.n {
+      display: inline-flex; align-items: center; justify-content: center;
+      width: 21px; height: 21px; border-radius: 50%; background: #0284c7; color: #fff;
+      font-size: 12px; font-weight: 800; margin-right: 7px;
+    }
+    code {
+      background: #0f172a; border: 1px solid #334155; border-radius: 5px;
+      padding: 1px 6px; font-family: ui-monospace, SFMono-Regular, monospace; font-size: 12.5px; color: #fbbf24;
+    }
+    .links { display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; }
+    .btn-link {
+      text-decoration: none; font-size: 13.5px; font-weight: 700; padding: 10px 18px;
+      border-radius: 10px; border: 1px solid #334155; background: #1e293b; color: #f1f5f9;
+    }
+    .btn-link.primary { background: #0284c7; border-color: #0284c7; color: #fff; }
+    .btn-link:hover { filter: brightness(1.1); }
+    footer { text-align: center; font-size: 12px; color: #64748b; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div class="brand">
+        <img src="media/addon_logo.png" alt="UHub" />
+        <div>
+          <h1>UHub — Beginner Video Tutorial</h1>
+          <p>65-second walkthrough with real Anki 26.09.5 screens &amp; sound</p>
+        </div>
+      </div>
+      <div class="code-box">
+        <span>AnkiWeb Code:</span>
+        <strong id="addonCode">1774917853</strong>
+        <button class="copy-btn" type="button" onclick="copyCode(this)">Copy</button>
+      </div>
+    </header>
+
+    <div class="player-card">
+      <video controls playsinline preload="metadata" poster="media/video_thumbnail.png">
+        <source src="media/uhub_beginner_tutorial.mp4" type="video/mp4" />
+        Your browser does not support inline video playback.
+        <a href="media/uhub_beginner_tutorial.mp4">Download the MP4 here</a>.
+      </video>
+    </div>
+
+    <div class="steps-card">
+      <h2>Same Steps in Text</h2>
+      <ol>
+        <li><span class="n">1</span><b>Install:</b> Open Anki → <b>Tools → Add-ons → Get Add-ons…</b> → paste <code>1774917853</code> → OK → restart Anki.</li>
+        <li><span class="n">2</span><b>Open UHub:</b> Click the <b>UHub</b> button on Decks, Deck page, or beside <b>More ▾</b> while studying (or <code>Ctrl+Shift+U</code>).</li>
+        <li><span class="n">3</span><b>Sign in once:</b> Go to <b>Tools → UHub → Settings… → Account</b> (saved safely in your computer's Keychain).</li>
+        <li><span class="n">4</span><b>Medical Library:</b> Highlight any phrase on a card to search and read side-by-side without switching windows.</li>
+        <li><span class="n">5</span><b>Test from misses:</b> Press <b>Again</b> on missed cards (includes synced AnkiMobile/AnkiDroid misses!) → click <b>Create Test ▾</b>.</li>
+        <li><span class="n">6</span><b>Block → Anki Deck:</b> On any finished UWorld Test Results page, click <b>Find Cards ▾ → Convert Set to Study Deck…</b></li>
+      </ol>
+    </div>
+
+    <div class="links">
+      <a class="btn-link primary" href="https://ankiweb.net/shared/info/1774917853">Open on AnkiWeb</a>
+      <a class="btn-link" href="https://github.com/black8sheep/study-hub-for-uworld/blob/main/CHROME_EXTENSION.md">Optional Chrome Extension Guide</a>
+      <a class="btn-link" href="https://github.com/black8sheep/study-hub-for-uworld">GitHub Source &amp; Releases</a>
+    </div>
+
+    <footer>
+      Side-by-side QBank portal scenes use a clearly labeled Simulated Demo UI. Requires your own paid UWorld account. Unofficial — not affiliated with UWorld or Ankitects.
+    </footer>
+  </div>
+  <script>
+    function copyCode(btn) {
+      navigator.clipboard?.writeText("1774917853");
+      const orig = btn.textContent;
+      btn.textContent = "Copied!";
+      setTimeout(() => { btn.textContent = orig; }, 1400);
+    }
+  </script>
+</body>
+</html>
