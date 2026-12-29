@@ -33,10 +33,11 @@ ADDON_DIR = Path(__file__).resolve().parent
 BROWSER_PROFILE_DIR = ADDON_DIR / "user_files" / "browser_profile"
 MISSED_QIDS_PATH = ADDON_DIR / "user_files" / "missed_qids.json"
 BUY_ME_A_COFFEE_URL = "https://buymeacoffee.com/sleepblacksheep"
-ADDON_VERSION = "0.1.10"
+ADDON_VERSION = "0.1.11"
 
 _tracker = MissedSessionTracker(storage_path=MISSED_QIDS_PATH)
 _browser_dock: UWorldBrowserDock | None = None
+_settings_dialog: SettingsDialog | None = None
 _shortcuts: list[QShortcut] = []
 _cached_config: dict[str, Any] | None = None
 _chrome_bridge: ChromeBridgeServer | None = None
@@ -357,8 +358,10 @@ def _sync_chrome_bridge() -> None:
     enabled = bool(cfg.get("chrome_bridge_enabled", True))
     port = int(cfg.get("chrome_bridge_port", DEFAULT_BRIDGE_PORT) or DEFAULT_BRIDGE_PORT)
     if not enabled:
-        if _chrome_bridge is not None:
+        if _chrome_bridge is not None and _chrome_bridge.is_running:
             _chrome_bridge.stop()
+        return
+    if _chrome_bridge is not None and _chrome_bridge.is_running and _chrome_bridge.port == port:
         return
     if _chrome_bridge is None:
         _chrome_bridge = ChromeBridgeServer(
@@ -517,21 +520,34 @@ def _on_webview_context_menu(webview: Any, menu: Any) -> None:
 
 
 def _open_settings() -> None:
-    parent_win = (
-        _browser_dock
-        if (_browser_dock is not None and _browser_dock.isVisible() and _browser_dock.isFloating())
-        else mw
-    )
+    """Open Settings as a non-modal standalone window to prevent macOS QtWebEngine blackouts."""
+    global _settings_dialog
+    if _settings_dialog is not None and _settings_dialog.isVisible():
+        _settings_dialog.raise_()
+        _settings_dialog.activateWindow()
+        return
+
+    # Using parent=None + non-modal show() avoids macOS GPU compositor sheets / Space jumps
+    # that occur when a modal QDialog overlaps a QWebEngineView.
     dialog = SettingsDialog(
-        parent=parent_win,
+        parent=None,  # type: ignore[arg-type]
         config=_get_config(),
         on_save=_save_config,
         bridge_status=_bridge_status_text(),
     )
-    dialog.exec()
-    if _browser_dock is not None and _browser_dock.isVisible() and _browser_dock.isFloating():
-        _browser_dock.raise_()
-        _browser_dock.activateWindow()
+    dialog.setWindowFlag(Qt.WindowType.Window, True)
+    dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+    dialog.destroyed.connect(lambda: _clear_settings_ref(dialog))
+    _settings_dialog = dialog
+    dialog.show()
+    dialog.raise_()
+    dialog.activateWindow()
+
+
+def _clear_settings_ref(dialog: SettingsDialog) -> None:
+    global _settings_dialog
+    if _settings_dialog is dialog:
+        _settings_dialog = None
 
 
 def _register_menu_and_shortcuts() -> None:

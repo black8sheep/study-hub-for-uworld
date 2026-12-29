@@ -412,4 +412,39 @@ def build_settings_qss(t: PaletteTokens) -> str:
       background: {t.accent_hover};
       border-color: {t.accent_hover};
     }}
+
+    QTabWidget#uwlib_settings_tabs::pane {{
+      border: none;
+      background: transparent;
+      padding-top: 10px;
+    }}
+    QTabWidget#uwlib_settings_tabs::tab-bar {{
+      alignment: center;
+    }}
+    QTabWidget#uwlib_settings_tabs > QTabBar {{
+      background: {t.surface_subtle};
+      border: 1px solid {t.border};
+      border-radius: 10px;
+      padding: 3px;
+    }}
+    QTabWidget#uwlib_settings_tabs > QTabBar::tab {{
+      background: transparent;
+      color: {t.text_muted};
+      border: 1px solid transparent;
+      border-radius: 7px;
+      padding: 7px 14px;
+      font-size: 12px;
+      font-weight: 600;
+      margin: 0px 2px;
+      min-width: 82px;
+    }}
+    QTabWidget#uwlib_settings_tabs > QTabBar::tab:hover {{
+      color: {t.text};
+      background: {t.hover_bg};
+    }}
+    QTabWidget#uwlib_settings_tabs > QTabBar::tab:selected {{
+      background: {t.surface_elevated};
+      color: {t.accent};
+      border: 1px solid {t.border_strong};
+    }}
     """

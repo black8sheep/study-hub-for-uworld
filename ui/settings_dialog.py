@@ -1,4 +1,4 @@
-"""Modern card-based Settings dialog matching Anki's light/dark theme."""
+"""Modern, clutter-free tabbed Settings dialog matching Anki's light/dark theme."""
 
 from __future__ import annotations
 
@@ -18,37 +18,13 @@ from aqt.qt import (
     QPixmap,
     QPlainTextEdit,
     QPushButton,
-    QScrollArea,
     QSpinBox,
+    QTabWidget,
     Qt,
     QVBoxLayout,
     QWidget,
 )
 from aqt.utils import openLink, showInfo, showWarning
-
-BUY_ME_A_COFFEE_URL = "https://buymeacoffee.com/sleepblacksheep"
-ASSETS_DIR = Path(__file__).resolve().parent.parent / "assets"
-ICON_PATH = ASSETS_DIR / "addon_logo.png"
-WEB_GAMES: tuple[tuple[str, str, str, str], ...] = (
-    (
-        "Black Sheep",
-        "Neuropsych trivia",
-        "https://sleepblacksheep.org/?utm_source=anki_addon&utm_medium=settings&utm_campaign=study_hub",
-        "black_sheep.png",
-    ),
-    (
-        "Constellation",
-        "Syndrome trivia",
-        "https://medconstellation.org/?utm_source=anki_addon&utm_medium=settings&utm_campaign=study_hub",
-        "constellation.png",
-    ),
-    (
-        "Gram Slam",
-        "Antibiotic game",
-        "https://gramslam.org/?utm_source=anki_addon&utm_medium=settings&utm_campaign=study_hub",
-        "gramslam.png",
-    ),
-)
 
 from ..core.credential_store import (
     backend_name,
@@ -77,13 +53,37 @@ from ..core.url_utils import (
 )
 from .theme import build_settings_qss, get_tokens
 
+BUY_ME_A_COFFEE_URL = "https://buymeacoffee.com/sleepblacksheep"
+ASSETS_DIR = Path(__file__).resolve().parent.parent / "assets"
+ICON_PATH = ASSETS_DIR / "addon_logo.png"
+WEB_GAMES: tuple[tuple[str, str, str, str], ...] = (
+    (
+        "Black Sheep",
+        "Neuropsych trivia",
+        "https://sleepblacksheep.org/?utm_source=anki_addon&utm_medium=settings&utm_campaign=study_hub",
+        "black_sheep.png",
+    ),
+    (
+        "Constellation",
+        "Syndrome trivia",
+        "https://medconstellation.org/?utm_source=anki_addon&utm_medium=settings&utm_campaign=study_hub",
+        "constellation.png",
+    ),
+    (
+        "Gram Slam",
+        "Antibiotic game",
+        "https://gramslam.org/?utm_source=anki_addon&utm_medium=settings&utm_campaign=study_hub",
+        "gramslam.png",
+    ),
+)
+
 
 def _make_card(parent: QWidget, title: str, subtitle: str = "") -> tuple[QFrame, QVBoxLayout]:
     card = QFrame(parent)
     card.setProperty("class", "uwlib_card")
     layout = QVBoxLayout(card)
-    layout.setContentsMargins(16, 14, 16, 14)
-    layout.setSpacing(10)
+    layout.setContentsMargins(16, 13, 16, 13)
+    layout.setSpacing(9)
 
     heading = QLabel(title, card)
     heading.setProperty("class", "uwlib_section_title")
@@ -98,8 +98,17 @@ def _make_card(parent: QWidget, title: str, subtitle: str = "") -> tuple[QFrame,
     return card, layout
 
 
+def _make_tab_page() -> tuple[QWidget, QVBoxLayout]:
+    page = QWidget()
+    page.setStyleSheet("background: transparent;")
+    layout = QVBoxLayout(page)
+    layout.setContentsMargins(2, 6, 2, 2)
+    layout.setSpacing(12)
+    return page, layout
+
+
 class SettingsDialog(QDialog):
-    """Sleek modern settings window accessible via Tools → UHub or the ⚙ button."""
+    """Clean 5-tab settings window accessible via Tools → UHub or the ⋯ menu."""
 
     def __init__(
         self,
@@ -111,7 +120,7 @@ class SettingsDialog(QDialog):
         super().__init__(parent)
         self.setObjectName("uwlib_settings_dialog")
         self.setWindowTitle("UHub — Settings")
-        self.resize(560, 620)
+        self.resize(590, 505)
 
         self._config = dict(config)
         self._on_save = on_save
@@ -121,12 +130,12 @@ class SettingsDialog(QDialog):
 
     def _build_ui(self) -> None:
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(16, 16, 16, 14)
+        outer.setContentsMargins(18, 16, 18, 14)
         outer.setSpacing(12)
 
-        # Header with sleepy black sheep icon + Buy Me a Coffee button
+        # Clean header with UHub globe logo + Buy Me a Coffee pill
         header_row = QHBoxLayout()
-        header_row.setSpacing(10)
+        header_row.setSpacing(11)
 
         if ICON_PATH.exists():
             icon_lbl = QLabel(self)
@@ -138,22 +147,21 @@ class SettingsDialog(QDialog):
                 except AttributeError:
                     aspect = Qt.KeepAspectRatio  # type: ignore[attr-defined]
                     smooth = Qt.SmoothTransformation  # type: ignore[attr-defined]
-                icon_lbl.setPixmap(pix.scaled(42, 42, aspect, smooth))
-                icon_lbl.setFixedSize(44, 44)
+                icon_lbl.setPixmap(pix.scaled(40, 40, aspect, smooth))
+                icon_lbl.setFixedSize(42, 42)
                 header_row.addWidget(icon_lbl)
 
         title_col = QVBoxLayout()
-        title_col.setSpacing(2)
+        title_col.setSpacing(1)
         header_title = QLabel("UHub", self)
-        header_title.setStyleSheet("font-size: 17px; font-weight: 700;")
+        header_title.setStyleSheet("font-size: 18px; font-weight: 800;")
         title_col.addWidget(header_title)
 
         header_sub = QLabel(
-            "Unofficial Study Hub for UWorld — not affiliated with UWorld or Ankitects. Configure layout, automation, and saved login.",
+            "Unofficial Study Hub for UWorld — not affiliated with UWorld or Ankitects.",
             self,
         )
         header_sub.setProperty("class", "uwlib_helper")
-        header_sub.setWordWrap(True)
         title_col.addWidget(header_sub)
         header_row.addLayout(title_col, stretch=1)
 
@@ -162,36 +170,66 @@ class SettingsDialog(QDialog):
         coffee_btn.setToolTip("Support UHub by buying a coffee (opens browser)")
         coffee_btn.setStyleSheet(
             "QPushButton { background: #ffdd00; color: #111827; border: 1px solid #eab308; "
-            "border-radius: 999px; padding: 6px 13px; font-size: 11.5px; font-weight: 700; } "
+            "border-radius: 999px; padding: 6px 14px; font-size: 11.5px; font-weight: 700; } "
             "QPushButton:hover { background: #fde047; }"
         )
         coffee_btn.clicked.connect(lambda: openLink(BUY_ME_A_COFFEE_URL))
         header_row.addWidget(coffee_btn)
-
         outer.addLayout(header_row)
 
-        # Scrollable cards area
-        scroll = QScrollArea(self)
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.Shape.NoFrame)
-        scroll.setStyleSheet("QScrollArea { background: transparent; }")
+        # Clean centered segmented Tab Widget — zero endless scrolling!
+        tabs = QTabWidget(self)
+        tabs.setObjectName("uwlib_settings_tabs")
+        tabs.setDocumentMode(False)
+        bar = tabs.tabBar()
+        if bar is not None:
+            bar.setExpanding(True)
+            bar.setUsesScrollButtons(False)
+            bar.setDrawBase(False)
+            bar.setCursor(Qt.CursorShape.PointingHandCursor)
+        tabs.addTab(self._build_general_tab(), "General")
+        tabs.addTab(self._build_create_test_tab(), "Create Test")
+        tabs.addTab(self._build_decks_chrome_tab(), "Decks")
+        tabs.addTab(self._build_account_tab(), "Account")
+        tabs.addTab(self._build_advanced_tab(), "Advanced")
+        outer.addWidget(tabs, stretch=1)
 
-        body = QWidget(scroll)
-        body.setStyleSheet("background: transparent;")
-        cards = QVBoxLayout(body)
-        cards.setContentsMargins(0, 0, 4, 0)
-        cards.setSpacing(12)
-
-        # Card 1: Browser & Layout
-        browser_card, browser_layout = _make_card(
-            body, "Browser & Layout", "Controls how UWorld sits inside your Anki window."
+        # Clean footer
+        footer = QHBoxLayout()
+        terms_btn = QPushButton("Terms & Privacy", self)
+        terms_btn.setFlat(True)
+        terms_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        terms_btn.setStyleSheet(
+            "font-size: 11px; text-decoration: underline; border: none; background: transparent; padding: 4px 2px;"
         )
+        terms_btn.setToolTip("View Terms of Use & Privacy Notice on GitHub")
+        terms_btn.clicked.connect(
+            lambda: openLink("https://github.com/black8sheep/study-hub-for-uworld/blob/main/TERMS.md")
+        )
+        footer.addWidget(terms_btn)
+        footer.addStretch(1)
+
+        cancel_btn = QPushButton("Cancel", self)
+        cancel_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        cancel_btn.clicked.connect(self.reject)
+        footer.addWidget(cancel_btn)
+
+        save_btn = QPushButton("Save Changes", self)
+        save_btn.setObjectName("uwlib_primary_btn")
+        save_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        save_btn.clicked.connect(self._save_and_close)
+        footer.addWidget(save_btn)
+        outer.addLayout(footer)
+
+    # ------------------------------------------------------------------
+    # Tab 1: General (Layout + Everyday Automation)
+    # ------------------------------------------------------------------
+    def _build_general_tab(self) -> QWidget:
+        page, layout = _make_tab_page()
+
+        layout_card, layout_box = _make_card(page, "Exam & Pane Layout")
         form = QFormLayout()
         form.setSpacing(9)
-
-        self._home_url = QLineEdit(str(self._config.get("uworld_home_url", DEFAULT_UWORLD_HOME_URL)))
-        self._home_url.setPlaceholderText(DEFAULT_UWORLD_HOME_URL)
-        form.addRow("UWorld start URL:", self._home_url)
 
         self._study_exam = QComboBox()
         self._study_exam.addItem("Ask me on open", "")
@@ -202,33 +240,26 @@ class SettingsDialog(QDialog):
         self._study_exam.setCurrentIndex(exam_idx if exam_idx >= 0 else 0)
         form.addRow("Studying for:", self._study_exam)
 
-        self._library_url = QLineEdit(
-            str(self._config.get("uworld_medical_library_url", DEFAULT_MEDICAL_LIBRARY_URL))
-        )
-        self._library_url.setPlaceholderText("Auto-learned once you open Medical Library inside UWorld")
-        form.addRow("Medical Library URL:", self._library_url)
-
         self._default_layout = QComboBox()
         self._default_layout.addItem("Inside Anki window (recommended)", "docked")
         self._default_layout.addItem("Pop-out floating window", "floating")
         current_mode = str(self._config.get("default_layout", "docked")).lower()
         if current_mode == "split":
             current_mode = "floating"
-        idx = self._default_layout.findData(current_mode)
-        self._default_layout.setCurrentIndex(idx if idx >= 0 else 0)
+        l_idx = self._default_layout.findData(current_mode)
+        self._default_layout.setCurrentIndex(l_idx if l_idx >= 0 else 0)
         form.addRow("Default layout:", self._default_layout)
 
         size_row = QHBoxLayout()
         self._width_ratio = QSpinBox()
         self._width_ratio.setRange(35, 75)
         self._width_ratio.setSuffix("%")
-        raw_ratio = self._config.get("dock_width_ratio", 0.55)
-        self._width_ratio.setValue(int(round(float(raw_ratio) * 100)))
+        self._width_ratio.setValue(int(round(float(self._config.get("dock_width_ratio", 0.55)) * 100)))
         size_row.addWidget(self._width_ratio)
 
-        zoom_lbl = QLabel("Zoom:", browser_card)
+        zoom_lbl = QLabel("Zoom:", layout_card)
         zoom_lbl.setProperty("class", "uwlib_field_label")
-        size_row.addSpacing(12)
+        size_row.addSpacing(14)
         size_row.addWidget(zoom_lbl)
 
         self._browser_zoom = QDoubleSpinBox()
@@ -239,55 +270,47 @@ class SettingsDialog(QDialog):
         size_row.addWidget(self._browser_zoom)
         size_row.addStretch(1)
         form.addRow("Pane width:", size_row)
+        layout_box.addLayout(form)
+        layout.addWidget(layout_card)
 
-        self._use_compat_ua = QCheckBox("Use compatible Chrome User-Agent (avoids browser warning)")
-        self._use_compat_ua.setChecked(bool(self._config.get("use_compatible_user_agent", True)))
-        form.addRow(self._use_compat_ua)
-
-        self._custom_ua = QLineEdit(str(self._config.get("custom_user_agent", "")))
-        self._custom_ua.setPlaceholderText("Optional User-Agent override (blank = auto)")
-        form.addRow("Custom UA:", self._custom_ua)
-
-        self._url_template = QLineEdit(str(self._config.get("uworld_library_url_template", "")))
-        self._url_template.setPlaceholderText("Optional custom search URL (blank = live in-app search)")
-        form.addRow("Search template:", self._url_template)
-
-        browser_layout.addLayout(form)
-        cards.addWidget(browser_card)
-
-        # Card 2: Smart Automation
-        auto_card, auto_layout = _make_card(
-            body, "Smart Automation", "Streamline studying between Anki flashcards and UWorld."
-        )
+        auto_card, auto_box = _make_card(page, "Smart Automation")
         self._auto_open_library = QCheckBox("Automatically open Medical Library after signing in")
         self._auto_open_library.setChecked(bool(self._config.get("auto_open_library_after_login", True)))
-        auto_layout.addWidget(self._auto_open_library)
+        auto_box.addWidget(self._auto_open_library)
 
-        self._auto_collapse = QCheckBox("Auto-close UWorld's left navigation sidebars")
+        self._auto_collapse = QCheckBox("Auto-close UWorld's left navigation sidebars after loading")
         self._auto_collapse.setChecked(bool(self._config.get("auto_collapse_uworld_sidebars", True)))
-        auto_layout.addWidget(self._auto_collapse)
+        auto_box.addWidget(self._auto_collapse)
 
         self._auto_hide_figures = QCheckBox("Auto-collapse right FIGURES / TABLES panel (toggle with Figures)")
         self._auto_hide_figures.setChecked(bool(self._config.get("auto_hide_figures_panel", True)))
-        auto_layout.addWidget(self._auto_hide_figures)
+        auto_box.addWidget(self._auto_hide_figures)
 
         self._auto_search = QCheckBox("Auto-search UWorld when highlighting text on an Anki card")
         self._auto_search.setChecked(bool(self._config.get("auto_search_on_highlight", True)))
-        auto_layout.addWidget(self._auto_search)
+        auto_box.addWidget(self._auto_search)
 
         self._show_qids = QCheckBox("Show UWorld QID badges parsed from card tags")
         self._show_qids.setChecked(bool(self._config.get("show_qid_badges", True)))
-        auto_layout.addWidget(self._show_qids)
-        cards.addWidget(auto_card)
+        auto_box.addWidget(self._show_qids)
+        layout.addWidget(auto_card)
 
-        # Card 2b: Create Test (Missed Session QIDs)
-        test_card, test_layout = _make_card(
-            body,
-            "Create Test from Missed Cards",
-            "Press Again on tagged cards to build separate Step 1, Step 2, and Step 3 QBank blocks.",
+        layout.addStretch(1)
+        return page
+
+    # ------------------------------------------------------------------
+    # Tab 2: Create Test (Custom UWorld Exam Defaults + Time Windows)
+    # ------------------------------------------------------------------
+    def _build_create_test_tab(self) -> QWidget:
+        page, layout = _make_tab_page()
+
+        test_card, test_box = _make_card(
+            page,
+            "Custom UWorld Test Defaults",
+            "Pre-selected whenever you launch Create Test from missed AnKing cards.",
         )
-        test_form = QFormLayout()
-        test_form.setSpacing(8)
+        form = QFormLayout()
+        form.setSpacing(9)
 
         mode_row = QHBoxLayout()
         self._test_mode = QComboBox()
@@ -300,7 +323,7 @@ class SettingsDialog(QDialog):
 
         timing_lbl = QLabel("Timing:", test_card)
         timing_lbl.setProperty("class", "uwlib_field_label")
-        mode_row.addSpacing(10)
+        mode_row.addSpacing(12)
         mode_row.addWidget(timing_lbl)
 
         self._test_timing = QComboBox()
@@ -311,7 +334,15 @@ class SettingsDialog(QDialog):
         self._test_timing.setCurrentIndex(t_idx if t_idx >= 0 else 0)
         mode_row.addWidget(self._test_timing)
         mode_row.addStretch(1)
-        test_form.addRow("Default mode:", mode_row)
+        form.addRow("Default mode:", mode_row)
+
+        self._test_review_track = QComboBox()
+        self._test_review_track.addItem("Leave as-is", "keep")
+        self._test_review_track.addItem("Step 2 Review", "step2_review")
+        self._test_review_track.addItem("Shelf Review", "shelf_review")
+        rt_idx = self._test_review_track.findData(str(self._config.get("create_test_review_track", "keep")).lower())
+        self._test_review_track.setCurrentIndex(rt_idx if rt_idx >= 0 else 0)
+        form.addRow("Step 2 Review tab:", self._test_review_track)
 
         opts_row = QHBoxLayout()
         self._max_qids = QSpinBox()
@@ -321,7 +352,7 @@ class SettingsDialog(QDialog):
 
         unassigned_lbl = QLabel("Generic QID tags:", test_card)
         unassigned_lbl.setProperty("class", "uwlib_field_label")
-        opts_row.addSpacing(10)
+        opts_row.addSpacing(12)
         opts_row.addWidget(unassigned_lbl)
 
         self._unassigned_step = QComboBox()
@@ -333,22 +364,23 @@ class SettingsDialog(QDialog):
         self._unassigned_step.setCurrentIndex(u_idx if u_idx >= 0 else 0)
         opts_row.addWidget(self._unassigned_step)
         opts_row.addStretch(1)
-        test_form.addRow("Max QIDs / block:", opts_row)
+        form.addRow("Max QIDs / block:", opts_row)
 
-        self._auto_generate = QCheckBox("Automatically click “Generate Test” after filling QIDs")
+        self._auto_generate = QCheckBox("Automatically click “GENERATE TEST” after filling QIDs")
         self._auto_generate.setChecked(bool(self._config.get("auto_click_generate_test", True)))
-        test_form.addRow(self._auto_generate)
+        form.addRow(self._auto_generate)
+        test_box.addLayout(form)
+        layout.addWidget(test_card)
 
-        self._test_review_track = QComboBox()
-        self._test_review_track.addItem("Leave as-is", "keep")
-        self._test_review_track.addItem("Step 2 Review", "step2_review")
-        self._test_review_track.addItem("Shelf Review", "shelf_review")
-        rt_idx = self._test_review_track.findData(str(self._config.get("create_test_review_track", "keep")).lower())
-        self._test_review_track.setCurrentIndex(rt_idx if rt_idx >= 0 else 0)
-        test_form.addRow("Step 2 Review tab:", self._test_review_track)
+        # Card 2: Time Window / Reset Rules
+        win_card, win_box = _make_card(
+            page,
+            "Incorrects Time Window",
+            "Control which missed Anki cards are included. Switch anytime in Create Test ▾.",
+        )
+        win_form = QFormLayout()
+        win_form.setSpacing(9)
 
-        # Customizable incorrects time window / reset cadence
-        win_row = QHBoxLayout()
         self._missed_reset_mode = QComboBox()
         self._missed_reset_mode.addItem("Today (resets daily at chosen hour)", RESET_DAILY)
         self._missed_reset_mode.addItem("Current Anki session (resets on restart)", RESET_SESSION)
@@ -360,11 +392,10 @@ class SettingsDialog(QDialog):
         self._missed_reset_mode.addItem("Keep until I clear manually", RESET_MANUAL)
         mr_idx = self._missed_reset_mode.findData(str(self._config.get("missed_reset_mode", RESET_DAILY)).lower())
         self._missed_reset_mode.setCurrentIndex(mr_idx if mr_idx >= 0 else 0)
-        win_row.addWidget(self._missed_reset_mode, stretch=1)
-        test_form.addRow("Incorrects window:", win_row)
+        win_form.addRow("Reset window:", self._missed_reset_mode)
 
         reset_detail = QHBoxLayout()
-        self._day_hour_lbl = QLabel("New day at:", test_card)
+        self._day_hour_lbl = QLabel("New day starts at:", win_card)
         self._day_hour_lbl.setProperty("class", "uwlib_field_label")
         reset_detail.addWidget(self._day_hour_lbl)
 
@@ -375,7 +406,7 @@ class SettingsDialog(QDialog):
         self._missed_day_start_hour.setCurrentIndex(cur_hr)
         reset_detail.addWidget(self._missed_day_start_hour)
 
-        self._custom_days_lbl = QLabel("Days:", test_card)
+        self._custom_days_lbl = QLabel("Keep last:", win_card)
         self._custom_days_lbl.setProperty("class", "uwlib_field_label")
         reset_detail.addWidget(self._custom_days_lbl)
 
@@ -385,52 +416,43 @@ class SettingsDialog(QDialog):
         self._missed_custom_days.setValue(int(self._config.get("missed_custom_days", 3)))
         reset_detail.addWidget(self._missed_custom_days)
         reset_detail.addStretch(1)
-        test_form.addRow("", reset_detail)
+        win_form.addRow("", reset_detail)
 
         def _sync_window_inputs() -> None:
             mode = str(self._missed_reset_mode.currentData() or RESET_DAILY)
-            is_daily = mode == RESET_DAILY
-            is_custom = mode == RESET_CUSTOM_DAYS
-            self._day_hour_lbl.setVisible(is_daily)
-            self._missed_day_start_hour.setVisible(is_daily)
-            self._custom_days_lbl.setVisible(is_custom)
-            self._missed_custom_days.setVisible(is_custom)
+            self._day_hour_lbl.setVisible(mode == RESET_DAILY)
+            self._missed_day_start_hour.setVisible(mode == RESET_DAILY)
+            self._custom_days_lbl.setVisible(mode == RESET_CUSTOM_DAYS)
+            self._missed_custom_days.setVisible(mode == RESET_CUSTOM_DAYS)
 
         self._missed_reset_mode.currentIndexChanged.connect(_sync_window_inputs)
         _sync_window_inputs()
 
-        raw_ct_urls = self._config.get("create_test_urls", {})
-        ct_urls = raw_ct_urls if isinstance(raw_ct_urls, dict) else {}
-        self._ct_url_step1 = QLineEdit(str(ct_urls.get("step1", "")))
-        self._ct_url_step1.setPlaceholderText("Pin via Create Test ▾ → Pin Create Test Page…")
-        test_form.addRow("Step 1 Create URL:", self._ct_url_step1)
+        win_box.addLayout(win_form)
+        layout.addWidget(win_card)
+        layout.addStretch(1)
+        return page
 
-        self._ct_url_step2 = QLineEdit(str(ct_urls.get("step2", "")))
-        self._ct_url_step2.setPlaceholderText("Pin via Create Test ▾ → Pin Create Test Page…")
-        test_form.addRow("Step 2 Create URL:", self._ct_url_step2)
+    # ------------------------------------------------------------------
+    # Tab 3: Decks & Chrome Bridge
+    # ------------------------------------------------------------------
+    def _build_decks_chrome_tab(self) -> QWidget:
+        page, layout = _make_tab_page()
 
-        self._ct_url_step3 = QLineEdit(str(ct_urls.get("step3", "")))
-        self._ct_url_step3.setPlaceholderText("Pin via Create Test ▾ → Pin Create Test Page…")
-        test_form.addRow("Step 3 Create URL:", self._ct_url_step3)
-
-        test_layout.addLayout(test_form)
-        cards.addWidget(test_card)
-
-        # Card 2c: Convert Finished Sets & Chrome Extension Bridge
-        conv_card, conv_layout = _make_card(
-            body,
-            "Finished UWorld Sets & Chrome Extension",
-            "Defaults for turning completed UWorld blocks into study decks (from UHub or Chrome).",
+        conv_card, conv_box = _make_card(
+            page,
+            "Finished UWorld Block → Anki Deck Defaults",
+            "Used by Find Cards ▾ → Convert Set to Study Deck… and Tools → UHub.",
         )
-        conv_form = QFormLayout()
-        conv_form.setSpacing(8)
+        form = QFormLayout()
+        form.setSpacing(9)
 
         self._set_convert_mode = QComboBox()
-        self._set_convert_mode.addItem("Create / Update Filtered Deck", "filtered_deck")
+        self._set_convert_mode.addItem("Create / Update Filtered Deck (ready to study)", "filtered_deck")
         self._set_convert_mode.addItem("Set Due Date in existing deck", "set_due_date")
         cm_idx = self._set_convert_mode.findData(str(self._config.get("set_convert_mode", "filtered_deck")).lower())
         self._set_convert_mode.setCurrentIndex(cm_idx if cm_idx >= 0 else 0)
-        conv_form.addRow("Default action:", self._set_convert_mode)
+        form.addRow("Default action:", self._set_convert_mode)
 
         due_row = QHBoxLayout()
         self._set_convert_due_days = QSpinBox()
@@ -441,7 +463,7 @@ class SettingsDialog(QDialog):
 
         scope_lbl = QLabel("Cards:", conv_card)
         scope_lbl.setProperty("class", "uwlib_field_label")
-        due_row.addSpacing(10)
+        due_row.addSpacing(12)
         due_row.addWidget(scope_lbl)
 
         self._set_convert_scope = QComboBox()
@@ -451,15 +473,25 @@ class SettingsDialog(QDialog):
         self._set_convert_scope.setCurrentIndex(cs_idx if cs_idx >= 0 else 0)
         due_row.addWidget(self._set_convert_scope)
         due_row.addStretch(1)
-        conv_form.addRow("Default due offset:", due_row)
+        form.addRow("Default due offset:", due_row)
 
         self._set_convert_unsuspend = QCheckBox("Unsuspend matching cards automatically")
         self._set_convert_unsuspend.setChecked(bool(self._config.get("set_convert_unsuspend", True)))
-        conv_form.addRow(self._set_convert_unsuspend)
+        form.addRow(self._set_convert_unsuspend)
+        conv_box.addLayout(form)
+        layout.addWidget(conv_card)
 
-        self._chrome_bridge_enabled = QCheckBox("Enable local Chrome Extension bridge (127.0.0.1 only)")
+        bridge_card, bridge_box = _make_card(
+            page,
+            "Chrome Extension Bridge (UHub Bridge)",
+            "Connects strictly over local 127.0.0.1 — no credentials or card content ever leave Anki.",
+        )
+        bform = QFormLayout()
+        bform.setSpacing(9)
+
+        self._chrome_bridge_enabled = QCheckBox("Enable local Chrome Extension bridge")
         self._chrome_bridge_enabled.setChecked(bool(self._config.get("chrome_bridge_enabled", True)))
-        conv_form.addRow(self._chrome_bridge_enabled)
+        bform.addRow(self._chrome_bridge_enabled)
 
         bridge_row = QHBoxLayout()
         self._chrome_bridge_port = QSpinBox()
@@ -467,80 +499,86 @@ class SettingsDialog(QDialog):
         self._chrome_bridge_port.setValue(int(self._config.get("chrome_bridge_port", 47683)))
         bridge_row.addWidget(self._chrome_bridge_port)
 
-        tok_lbl = QLabel("Token:", conv_card)
+        tok_lbl = QLabel("Token:", bridge_card)
         tok_lbl.setProperty("class", "uwlib_field_label")
-        bridge_row.addSpacing(10)
+        bridge_row.addSpacing(12)
         bridge_row.addWidget(tok_lbl)
 
         self._chrome_bridge_token = QLineEdit(str(self._config.get("chrome_bridge_token", "")))
         self._chrome_bridge_token.setPlaceholderText("Optional pairing token")
         bridge_row.addWidget(self._chrome_bridge_token, stretch=1)
-        conv_form.addRow("Bridge port:", bridge_row)
+        bform.addRow("Port:", bridge_row)
 
         if self._bridge_status:
-            st_lbl = QLabel(self._bridge_status, conv_card)
+            st_lbl = QLabel(self._bridge_status, bridge_card)
             st_lbl.setProperty("class", "uwlib_helper")
-            conv_form.addRow("Bridge status:", st_lbl)
+            bform.addRow("Status:", st_lbl)
+        bridge_box.addLayout(bform)
+        layout.addWidget(bridge_card)
 
-        conv_layout.addLayout(conv_form)
-        cards.addWidget(conv_card)
+        layout.addStretch(1)
+        return page
 
-        # Card 3: Saved Login (OS Keychain)
-        login_card, login_layout = _make_card(
-            body,
+    # ------------------------------------------------------------------
+    # Tab 4: Account (Encrypted Keychain Login + Pinned Pages)
+    # ------------------------------------------------------------------
+    def _build_account_tab(self) -> QWidget:
+        page, layout = _make_tab_page()
+
+        login_card, login_box = _make_card(
+            page,
             f"Saved UWorld Login ({backend_name()})",
             "Encrypted in your OS keychain — never written to config.json. Autofills only on https://*.uworld.com.",
         )
-        login_form = QFormLayout()
-        login_form.setSpacing(8)
+        lform = QFormLayout()
+        lform.setSpacing(8)
 
         self._auto_fill_login = QCheckBox("Auto-fill username & password on login page")
         self._auto_fill_login.setChecked(bool(self._config.get("auto_fill_login", True)))
-        login_form.addRow(self._auto_fill_login)
+        lform.addRow(self._auto_fill_login)
 
         existing = load_credentials()
         self._login_user = QLineEdit(existing[0] if existing else "")
         self._login_user.setPlaceholderText("UWorld email / username")
-        login_form.addRow("Email:", self._login_user)
+        lform.addRow("Email:", self._login_user)
 
         self._login_pass = QLineEdit()
         self._login_pass.setEchoMode(QLineEdit.EchoMode.Password)
         self._login_pass.setPlaceholderText(
             "•••••••• (saved — leave blank to keep)" if existing else "Enter UWorld password"
         )
-        login_form.addRow("Password:", self._login_pass)
+        lform.addRow("Password:", self._login_pass)
 
-        login_btn_row = QHBoxLayout()
+        btn_row = QHBoxLayout()
         self._login_status = QLabel(
             "● Saved in encrypted keychain" if existing else "○ Not saved yet", login_card
         )
         self._login_status.setProperty("class", "uwlib_helper")
-        login_btn_row.addWidget(self._login_status, stretch=1)
+        btn_row.addWidget(self._login_status, stretch=1)
 
         save_login_btn = QPushButton("Save Login", login_card)
         save_login_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         save_login_btn.clicked.connect(self._save_keychain_login)
-        login_btn_row.addWidget(save_login_btn)
+        btn_row.addWidget(save_login_btn)
 
         clear_login_btn = QPushButton("Clear", login_card)
         clear_login_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         clear_login_btn.clicked.connect(self._clear_keychain_login)
-        login_btn_row.addWidget(clear_login_btn)
-        login_form.addRow(login_btn_row)
+        btn_row.addWidget(clear_login_btn)
+        lform.addRow(btn_row)
 
         if not is_keychain_available():
             warn = QLabel("No OS keychain backend detected. Install `keyring` or rely on saved cookies.")
             warn.setStyleSheet("color: #f59e0b; font-size: 11px;")
-            login_form.addRow(warn)
+            lform.addRow(warn)
 
-        login_layout.addLayout(login_form)
-        cards.addWidget(login_card)
+        login_box.addLayout(lform)
+        layout.addWidget(login_card)
 
-        # Card 4: Pinned Quick-Access Pages
-        bm_card, bm_layout = _make_card(
-            body,
+        bm_card, bm_box = _make_card(
+            page,
             "Pinned Quick-Access Pages",
-            "One per line: Label | https://...  (or click “Pin Medical Library” in the toolbar).",
+            "One per line: Label | https://…  (or click “Pin Medical Library” inside UHub).",
         )
         self._bookmarks_edit = QPlainTextEdit(bm_card)
         self._bookmarks_edit.setMaximumHeight(92)
@@ -550,12 +588,67 @@ class SettingsDialog(QDialog):
         self._bookmarks_edit.setPlainText(
             format_bookmarks_text(parse_bookmarks(self._config.get("bookmarks", [])))
         )
-        bm_layout.addWidget(self._bookmarks_edit)
-        cards.addWidget(bm_card)
+        bm_box.addWidget(self._bookmarks_edit)
+        layout.addWidget(bm_card)
 
-        # Card 5: Tasteful study-break game tiles (only visible inside Settings — zero study interruption)
-        games_card, games_layout = _make_card(
-            body,
+        layout.addStretch(1)
+        return page
+
+    # ------------------------------------------------------------------
+    # Tab 5: Advanced & Games
+    # ------------------------------------------------------------------
+    def _build_advanced_tab(self) -> QWidget:
+        page, layout = _make_tab_page()
+
+        adv_card, adv_box = _make_card(
+            page,
+            "URLs & Browser Compatibility",
+            "Leave optional fields blank for automatic detection.",
+        )
+        form = QFormLayout()
+        form.setSpacing(7)
+
+        self._home_url = QLineEdit(str(self._config.get("uworld_home_url", DEFAULT_UWORLD_HOME_URL)))
+        self._home_url.setPlaceholderText(DEFAULT_UWORLD_HOME_URL)
+        form.addRow("Start URL:", self._home_url)
+
+        self._library_url = QLineEdit(
+            str(self._config.get("uworld_medical_library_url", DEFAULT_MEDICAL_LIBRARY_URL))
+        )
+        self._library_url.setPlaceholderText("Auto-learned once Medical Library opens")
+        form.addRow("Library URL:", self._library_url)
+
+        self._url_template = QLineEdit(str(self._config.get("uworld_library_url_template", "")))
+        self._url_template.setPlaceholderText("Blank = live in-app search")
+        form.addRow("Search template:", self._url_template)
+
+        self._use_compat_ua = QCheckBox("Use compatible Chrome User-Agent (avoids browser warning)")
+        self._use_compat_ua.setChecked(bool(self._config.get("use_compatible_user_agent", True)))
+        form.addRow(self._use_compat_ua)
+
+        self._custom_ua = QLineEdit(str(self._config.get("custom_user_agent", "")))
+        self._custom_ua.setPlaceholderText("Optional UA override (blank = auto)")
+        form.addRow("Custom UA:", self._custom_ua)
+
+        raw_ct_urls = self._config.get("create_test_urls", {})
+        ct_urls = raw_ct_urls if isinstance(raw_ct_urls, dict) else {}
+        self._ct_url_step1 = QLineEdit(str(ct_urls.get("step1", "")))
+        self._ct_url_step1.setPlaceholderText("Pin via Create Test ▾")
+        form.addRow("Step 1 Create URL:", self._ct_url_step1)
+
+        self._ct_url_step2 = QLineEdit(str(ct_urls.get("step2", "")))
+        self._ct_url_step2.setPlaceholderText("Pin via Create Test ▾")
+        form.addRow("Step 2 Create URL:", self._ct_url_step2)
+
+        self._ct_url_step3 = QLineEdit(str(ct_urls.get("step3", "")))
+        self._ct_url_step3.setPlaceholderText("Pin via Create Test ▾")
+        form.addRow("Step 3 Create URL:", self._ct_url_step3)
+
+        adv_box.addLayout(form)
+        layout.addWidget(adv_card)
+
+        games_card, games_box = _make_card(
+            page,
             "Free Study Games by black8sheep",
             "Optional quick study breaks — opens in your browser.",
         )
@@ -564,13 +657,11 @@ class SettingsDialog(QDialog):
         for label, subtitle, url, icon_file in WEB_GAMES:
             tile = QPushButton(games_card)
             tile.setCursor(Qt.CursorShape.PointingHandCursor)
-            tile.setToolTip(f"{label} — {subtitle} ({url})")
-            tile.setStyleSheet(
-                "QPushButton { text-align: left; padding: 8px 10px; border-radius: 10px; }"
-            )
+            tile.setToolTip(f"{label} — {subtitle}")
+            tile.setStyleSheet("QPushButton { text-align: left; padding: 6px 8px; border-radius: 10px; }")
             tile_layout = QHBoxLayout(tile)
-            tile_layout.setContentsMargins(8, 6, 8, 6)
-            tile_layout.setSpacing(8)
+            tile_layout.setContentsMargins(6, 5, 6, 5)
+            tile_layout.setSpacing(7)
 
             icon_path = ASSETS_DIR / icon_file
             if icon_path.exists():
@@ -591,60 +682,36 @@ class SettingsDialog(QDialog):
                             else Qt.SmoothTransformation  # type: ignore[attr-defined]
                         )
                     img_lbl = QLabel(tile)
-                    img_lbl.setPixmap(pix.scaled(36, 36, aspect, mode))
-                    img_lbl.setFixedSize(36, 36)
+                    img_lbl.setPixmap(pix.scaled(32, 32, aspect, mode))
+                    img_lbl.setFixedSize(32, 32)
                     img_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
                     tile_layout.addWidget(img_lbl)
 
             text_col = QVBoxLayout()
-            text_col.setSpacing(1)
+            text_col.setSpacing(0)
             name_lbl = QLabel(label, tile)
-            name_lbl.setStyleSheet("font-size: 11.5px; font-weight: 700; background: transparent;")
+            name_lbl.setStyleSheet("font-size: 11px; font-weight: 700; background: transparent;")
             name_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
             sub_lbl = QLabel(subtitle, tile)
             sub_lbl.setProperty("class", "uwlib_helper")
-            sub_lbl.setStyleSheet("font-size: 10px; background: transparent;")
+            sub_lbl.setStyleSheet("font-size: 9.5px; background: transparent;")
             sub_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
             text_col.addWidget(name_lbl)
             text_col.addWidget(sub_lbl)
             tile_layout.addLayout(text_col, stretch=1)
 
-            tile.setMinimumHeight(52)
+            tile.setMinimumHeight(46)
             tile.clicked.connect(lambda _checked=False, target=url: openLink(target))
             games_row.addWidget(tile, stretch=1)
-        games_layout.addLayout(games_row)
-        cards.addWidget(games_card)
+        games_box.addLayout(games_row)
+        layout.addWidget(games_card)
 
-        cards.addStretch(1)
-        scroll.setWidget(body)
-        outer.addWidget(scroll, stretch=1)
+        layout.addStretch(1)
+        return page
 
-        # Footer buttons + subtle Terms & Privacy link
-        footer = QHBoxLayout()
-        terms_btn = QPushButton("Terms & Privacy", self)
-        terms_btn.setFlat(True)
-        terms_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        terms_btn.setStyleSheet("font-size: 11px; text-decoration: underline; border: none; background: transparent; padding: 4px 2px;")
-        terms_btn.setToolTip("View Terms of Use & Privacy Notice on GitHub")
-        terms_btn.clicked.connect(
-            lambda: openLink("https://github.com/black8sheep/study-hub-for-uworld/blob/main/TERMS.md")
-        )
-        footer.addWidget(terms_btn)
-        footer.addStretch(1)
-
-        cancel_btn = QPushButton("Cancel", self)
-        cancel_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        cancel_btn.clicked.connect(self.reject)
-        footer.addWidget(cancel_btn)
-
-        save_btn = QPushButton("Save Changes", self)
-        save_btn.setObjectName("uwlib_primary_btn")
-        save_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        save_btn.clicked.connect(self._save_and_close)
-        footer.addWidget(save_btn)
-
-        outer.addLayout(footer)
-
+    # ------------------------------------------------------------------
+    # Actions
+    # ------------------------------------------------------------------
     def _save_keychain_login(self) -> None:
         user = self._login_user.text().strip()
         pwd = self._login_pass.text()
@@ -699,7 +766,11 @@ class SettingsDialog(QDialog):
                 "create_test_max_qids": self._max_qids.value(),
                 "auto_click_generate_test": self._auto_generate.isChecked(),
                 "missed_reset_mode": str(self._missed_reset_mode.currentData() or RESET_DAILY),
-                "missed_day_start_hour": int(self._missed_day_start_hour.currentData() if self._missed_day_start_hour.currentData() is not None else 4),
+                "missed_day_start_hour": int(
+                    self._missed_day_start_hour.currentData()
+                    if self._missed_day_start_hour.currentData() is not None
+                    else 4
+                ),
                 "missed_custom_days": self._missed_custom_days.value(),
                 "unassigned_qid_step": str(self._unassigned_step.currentData() or ""),
                 "create_test_urls": {

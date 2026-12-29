@@ -334,22 +334,26 @@ class UWorldBrowserDock(QDockWidget):
         root_layout.addWidget(bookmark_bar)
         self.refresh_bookmarks()
 
-        # 4. Active Card QID Strip (hidden unless current card has UWorld QID tags)
+        # 4. Fixed-height Active Card QID Strip (never shifts the UWorld viewport when flipping cards)
         self._qid_bar = QWidget(self._root)
         self._qid_bar.setObjectName("uwlib_qid_bar")
+        self._qid_bar.setFixedHeight(28)
         qid_layout = QHBoxLayout(self._qid_bar)
-        qid_layout.setContentsMargins(12, 4, 10, 4)
+        qid_layout.setContentsMargins(12, 0, 10, 0)
         qid_layout.setSpacing(8)
         self._qid_label = QLabel(self._qid_bar)
         self._qid_label.setObjectName("uwlib_qid_label")
-        self._qid_label.setWordWrap(True)
+        self._qid_label.setWordWrap(False)
         qid_layout.addWidget(self._qid_label, stretch=1)
         self._copy_qid_btn = QPushButton("Copy QID", self._qid_bar)
         self._copy_qid_btn.setObjectName("uwlib_qid_copy")
+        self._copy_qid_btn.setFixedHeight(20)
         self._copy_qid_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._copy_qid_btn.clicked.connect(self._copy_qids)
         qid_layout.addWidget(self._copy_qid_btn)
-        self._qid_bar.hide()
+        self._qid_label.setText("Card QIDs  —")
+        self._copy_qid_btn.setEnabled(False)
+        self._qid_bar.setVisible(bool(self._get_config().get("show_qid_badges", True)))
         root_layout.addWidget(self._qid_bar)
 
         # 5. Full-height embedded browser view
@@ -468,8 +472,13 @@ class UWorldBrowserDock(QDockWidget):
         return btn
 
     def apply_theme(self) -> None:
-        """Apply cohesive light or dark styling matching Anki's current theme."""
-        self._tokens = get_tokens(self._main_window)
+        """Apply cohesive light or dark styling only when the theme actually changes."""
+        new_tokens = get_tokens(self._main_window)
+        if getattr(self, "_applied_is_dark", None) == new_tokens.is_dark:
+            self._tokens = new_tokens
+            return
+        self._applied_is_dark = new_tokens.is_dark
+        self._tokens = new_tokens
         self._root.setStyleSheet(build_sidebar_qss(self._tokens))
         self._update_width_pills()
 
@@ -544,10 +553,13 @@ class UWorldBrowserDock(QDockWidget):
     # Public API
     # ------------------------------------------------------------------
     def apply_browser_settings(self) -> None:
-        """Apply theme, User-Agent compatibility, zoom, scripts, and WebEngine flags."""
+        """Apply changed theme, User-Agent, zoom, and scripts without re-flashing QtWebEngine."""
         self.apply_theme()
         self._apply_profile_settings()
-        self._apply_page_settings()
+        cfg = self._get_config()
+        show_qids = bool(cfg.get("show_qid_badges", True))
+        if hasattr(self, "_qid_bar") and self._qid_bar.isVisible() != show_qids:
+            self._qid_bar.setVisible(show_qids)
 
     def _apply_profile_settings(self) -> None:
         cfg = self._get_config()
@@ -772,10 +784,12 @@ class UWorldBrowserDock(QDockWidget):
         self.navigate(self._home_url())
 
     def set_zoom(self, factor: float, persist: bool = False) -> None:
-        self._zoom_factor = _clamp_zoom(factor)
+        clamped = _clamp_zoom(factor)
+        changed = abs(clamped - self._zoom_factor) > 0.001
+        self._zoom_factor = clamped
         if hasattr(self, "_zoom_label"):
             self._zoom_label.setText(f"{int(round(self._zoom_factor * 100))}%")
-        if self._web_view is not None:
+        if self._web_view is not None and (changed or abs(self._web_view.zoomFactor() - clamped) > 0.001):
             self._web_view.setZoomFactor(self._zoom_factor)
         if persist and self._on_zoom_changed is not None:
             self._on_zoom_changed(self._zoom_factor)
@@ -1549,12 +1563,23 @@ class UWorldBrowserDock(QDockWidget):
     def set_card_qids(self, qids: list[str]) -> None:
         self._current_qids = list(qids)
         cfg = self._get_config()
-        if not cfg.get("show_qid_badges", True) or not qids:
+        if not cfg.get("show_qid_badges", True):
             self._qid_bar.hide()
             return
-        formatted = "  ·  ".join(f"#{qid}" for qid in qids)
-        self._qid_label.setText(f"Card QIDs   {formatted}")
         self._qid_bar.show()
+        if not qids:
+            self._qid_label.setText("Card QIDs  —  none on this card")
+            self._qid_label.setToolTip("")
+            self._copy_qid_btn.setEnabled(False)
+            return
+        shown = qids[:4]
+        more = len(qids) - len(shown)
+        formatted = "  ·  ".join(f"#{qid}" for qid in shown)
+        if more > 0:
+            formatted += f"  (+{more} more)"
+        self._qid_label.setText(f"Card QIDs   {formatted}")
+        self._qid_label.setToolTip(", ".join(f"#{q}" for q in qids))
+        self._copy_qid_btn.setEnabled(True)
 
     def lookup_in_uworld(self, text: str) -> None:
         """Copy the selected card text and search UWorld (custom URL template or live search box)."""
