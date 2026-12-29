@@ -4,7 +4,50 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from aqt.qt import QPalette, QWidget
+from aqt.qt import QComboBox, QPalette, Qt, QWidget
+
+
+def ensure_combo_popup_fits(
+    combo: QComboBox,
+    min_popup_extra: int = 72,
+    max_closed_width: int = 280,
+) -> None:
+    """Ensure a QComboBox and its dropdown popup never clip item labels (especially on macOS)."""
+    try:
+        combo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+    except AttributeError:
+        pass
+    fm = combo.fontMetrics()
+    max_text_w = 0
+    for i in range(combo.count()):
+        txt = combo.itemText(i)
+        if hasattr(fm, "horizontalAdvance"):
+            w = fm.horizontalAdvance(txt)
+        else:
+            w = fm.width(txt)  # type: ignore[attr-defined]
+        if w > max_text_w:
+            max_text_w = w
+    if max_text_w <= 0:
+        return
+    # Room for closed text + left padding + dropdown arrow, and popup checkmark + padding + scrollbar.
+    closed_w = min(max_text_w + 46, max_closed_width)
+    popup_w = max(closed_w, max_text_w + min_popup_extra)
+    combo.setMinimumWidth(closed_w)
+    view = combo.view()
+    if view is not None:
+        view.setMinimumWidth(popup_w)
+        try:
+            view.setTextElideMode(Qt.TextElideMode.ElideNone)
+        except AttributeError:
+            pass
+
+
+def fit_all_combos(root: QWidget) -> None:
+    """Size every QComboBox under `root` so no closed label or popup option is truncated."""
+    for combo in root.findChildren(QComboBox):
+        ensure_combo_popup_fits(combo)
 
 
 @dataclass(frozen=True)
@@ -375,6 +418,29 @@ def build_settings_qss(t: PaletteTokens) -> str:
       border-radius: 8px;
       padding: 5px 9px;
       font-size: 12px;
+    }}
+    QComboBox {{
+      padding: 5px 24px 5px 10px;
+    }}
+    QComboBox::drop-down {{
+      subcontrol-origin: padding;
+      subcontrol-position: top right;
+      width: 22px;
+      border: none;
+    }}
+    QComboBox QAbstractItemView {{
+      background: {t.surface_elevated};
+      color: {t.text};
+      border: 1px solid {t.border_strong};
+      border-radius: 8px;
+      padding: 4px;
+      selection-background-color: {t.accent_soft};
+      selection-color: {t.accent};
+      outline: none;
+    }}
+    QComboBox QAbstractItemView::item {{
+      padding: 5px 12px;
+      min-height: 22px;
     }}
     QLineEdit:focus, QPlainTextEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus {{
       background: {t.surface_elevated};

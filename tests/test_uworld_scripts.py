@@ -48,6 +48,8 @@ class TestUWorldScripts(unittest.TestCase):
         self.assertIn("isLibraryReady", enabled_js)
         self.assertIn('document.readyState !== "complete"', enabled_js)
         self.assertIn("runSequentialAutoCollapse", enabled_js)
+        self.assertIn("window.__uwlibCloseSidebarsOnly", enabled_js)
+        self.assertIn("if (!isOuterSidebarOpen())", enabled_js)
         self.assertIn("STATE.innerAttempted = true;", enabled_js)
         self.assertIn("STATE.outerAttempted = true;", enabled_js)
         self.assertIn("STATE.galleryAttempted = true;", enabled_js)
@@ -119,7 +121,8 @@ class TestUWorldScripts(unittest.TestCase):
         self.assertIn('"qidsAlreadyFilled": true', gen_js)
         self.assertIn("clicked_generate", gen_js)
         self.assertIn("invalid_qids", gen_js)
-        self.assertIn("please remove the following questions", gen_js)
+        self.assertIn("current section", gen_js)
+        self.assertIn("please remove", gen_js)
 
         confirm_js = build_create_test_script(
             ["1482", "3920"],

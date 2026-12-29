@@ -51,7 +51,7 @@ from ..core.url_utils import (
     parse_bookmarks,
     parse_bookmarks_text,
 )
-from .theme import build_settings_qss, get_tokens
+from .theme import build_settings_qss, fit_all_combos, get_tokens
 
 BUY_ME_A_COFFEE_URL = "https://buymeacoffee.com/sleepblacksheep"
 ASSETS_DIR = Path(__file__).resolve().parent.parent / "assets"
@@ -129,6 +129,7 @@ class SettingsDialog(QDialog):
         self._on_clear_browser_data = on_clear_browser_data
         self.setStyleSheet(build_settings_qss(get_tokens(parent)))
         self._build_ui()
+        fit_all_combos(self)
 
     def _build_ui(self) -> None:
         outer = QVBoxLayout(self)

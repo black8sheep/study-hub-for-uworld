@@ -33,7 +33,7 @@ from ..core.set_scheduler import (
     default_set_deck_name,
     format_due_label,
 )
-from .theme import build_settings_qss, get_tokens
+from .theme import build_settings_qss, fit_all_combos, get_tokens
 
 
 class ConvertSetDialog(QDialog):
@@ -67,6 +67,7 @@ class ConvertSetDialog(QDialog):
         self._build_ui(set_name, default_step, source_label)
         self._sync_mode_visibility()
         self._refresh_preview()
+        fit_all_combos(self)
 
     def _build_ui(self, set_name: str, default_step: str, source_label: str) -> None:
         outer = QVBoxLayout(self)

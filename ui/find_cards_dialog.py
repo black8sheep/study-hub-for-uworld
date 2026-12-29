@@ -20,7 +20,7 @@ from aqt.qt import (
 from aqt.utils import tooltip
 
 from ..core.qid_parser import build_anki_qid_search, parse_qid_input
-from .theme import build_settings_qss, get_tokens
+from .theme import build_settings_qss, fit_all_combos, get_tokens
 
 
 class FindCardsDialog(QDialog):
@@ -45,6 +45,7 @@ class FindCardsDialog(QDialog):
         self.setStyleSheet(build_settings_qss(get_tokens(parent)))
         self._build_ui(initial_qids or [], default_step)
         self._refresh_preview()
+        fit_all_combos(self)
 
     def _build_ui(self, initial_qids: list[str], default_step: str) -> None:
         outer = QVBoxLayout(self)

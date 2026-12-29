@@ -502,15 +502,32 @@ def build_create_test_script(
 
   function findInvalidQidsDialog() {
     const dialogs = Array.from(
-      document.querySelectorAll('mat-dialog-container, [role="dialog"], .modal, .modal-dialog, .dialog-container')
+      document.querySelectorAll(
+        'mat-dialog-container, [role="dialog"], .modal, .modal-dialog, .modal-content, .dialog-container, .cdk-overlay-pane, .swal2-popup'
+      )
     );
     for (const dlg of dialogs) {
       if (!isVisible(dlg)) continue;
-      const txt = (dlg.textContent || "").replace(/\s+/g, " ").trim();
-      if (!/please remove the following questions|not active or does not belong/i.test(txt)) continue;
-      const afterPhrase = txt.split(/please remove the following questions[^0-9]*/i)[1] || txt;
-      const matches = afterPhrase.match(/\b\d{3,7}\b/g) || [];
-      const badQids = Array.from(new Set(matches));
+      const txt = (dlg.innerText || dlg.textContent || "").replace(/\s+/g, " ").trim();
+      const isInvalidQidModal =
+        /please remove (?:the following|these) questions|doesn['’]t belong to (?:the )?current section|does not belong to (?:the )?current section|not active or does not belong|following question\s*ids?\b.*(?:belong|invalid|active|deactivated|used|remove)/i.test(
+          txt
+        );
+      if (!isInvalidQidModal) continue;
+
+      let qidSegment = txt;
+      const mBetween = txt.match(
+        /following question\s*ids?[^0-9]*([0-9][0-9,\s;\u2013-]*?)(?=please remove|to generate|ok\b|$)/i
+      );
+      const mRemove = txt.match(/please remove the following questions[^0-9]*(.*)/i);
+      if (mBetween && mBetween[1]) {
+        qidSegment = mBetween[1];
+      } else if (mRemove && mRemove[1]) {
+        qidSegment = mRemove[1];
+      }
+      const matches = qidSegment.match(/(?<!\d)\d{3,7}(?!\d)/g) || [];
+      const fallbackMatches = matches.length > 0 ? matches : txt.match(/(?<!\d)\d{3,7}(?!\d)/g) || [];
+      const badQids = Array.from(new Set(fallbackMatches));
       const okBtn = Array.from(dlg.querySelectorAll("button, [role='button']")).find(
         (b) => isVisible(b) && /^\s*ok\s*$/i.test(b.textContent || "")
       );
@@ -1251,12 +1268,21 @@ def build_auto_collapse_script(enabled: bool = True, hide_figures: bool = True) 
     // Check Angular Material drawer class first (most reliable).
     const drawer = document.querySelector("mat-sidenav.mat-drawer-opened, mat-drawer.mat-drawer-opened, .mat-sidenav.mat-drawer-opened");
     if (drawer && isVisible(drawer) && drawer.getBoundingClientRect().width > 120) return true;
-    // Fallback: visible wide nav-row link on the left edge (e.g. "Dashboard", "Medical Library", "QBank").
+    // Fallback: visible wide nav-row link on the left edge.
     const navLinks = Array.from(document.querySelectorAll("mat-list-item.nav-row a, mat-list-item a"));
+    const known = new Set([
+      "dashboard",
+      "study planner",
+      "medical library",
+      "qbank",
+      "flashcards",
+      "my notebook",
+      "reset options",
+    ]);
     for (const a of navLinks) {
       if (!hasLayoutBox(a)) continue;
-      const txt = (a.textContent || "").trim().toLowerCase();
-      if (txt !== "dashboard" && txt !== "study planner" && txt !== "medical library") continue;
+      const txt = (a.textContent || "").replace(/\s+/g, " ").trim().toLowerCase();
+      if (!known.has(txt)) continue;
       const r = a.getBoundingClientRect();
       if (r.width > 60 && r.left < 200) return true;
     }
@@ -1268,8 +1294,11 @@ def build_auto_collapse_script(enabled: bool = True, hide_figures: bool = True) 
     if (list && hasLayoutBox(list) && list.getBoundingClientRect().width > 80) return true;
     const leftSide = document.querySelector("div.left-side");
     if (leftSide && hasLayoutBox(leftSide) && leftSide.getBoundingClientRect().width > 80) return true;
-    const btn = findLeftNavToggleButton();
-    if (btn && btn.getBoundingClientRect().left > 90) return true;
+    // Only trust toggle button x-position when the outer drawer isn't pushing it right.
+    if (!isOuterSidebarOpen()) {
+      const btn = findLeftNavToggleButton();
+      if (btn && btn.getBoundingClientRect().left > 90) return true;
+    }
     return false;
   }
 
@@ -1401,12 +1430,12 @@ def build_auto_collapse_script(enabled: bool = True, hide_figures: bool = True) 
     }
 
     // Mark each sidebar attempted BEFORE clicking so an in-flight animation can never cause a double-toggle.
-    // Collapse strictly one sidebar per step, waiting for Angular's drawer transition to finish.
-    if (!STATE.innerAttempted) {
-      STATE.innerAttempted = true;
-      if (isLeftNavigatorOpen()) {
-        const leftBtn = findLeftNavToggleButton();
-        if (leftBtn && triggerClick(leftBtn)) {
+    // Collapse outer drawer FIRST so the inner navigator's coordinates aren't shifted by the outer drawer.
+    if (!STATE.outerAttempted) {
+      STATE.outerAttempted = true;
+      if (isOuterSidebarOpen()) {
+        const outerBtn = findOuterToggleButton();
+        if (outerBtn && triggerClick(outerBtn)) {
           STATE.busyUntil = Date.now() + 550;
           STATE.seqTimer = setTimeout(runSequentialAutoCollapse, 600);
           return;
@@ -1414,11 +1443,11 @@ def build_auto_collapse_script(enabled: bool = True, hide_figures: bool = True) 
       }
     }
 
-    if (!STATE.outerAttempted) {
-      STATE.outerAttempted = true;
-      if (isOuterSidebarOpen()) {
-        const outerBtn = findOuterToggleButton();
-        if (outerBtn && triggerClick(outerBtn)) {
+    if (!STATE.innerAttempted) {
+      STATE.innerAttempted = true;
+      if (isLeftNavigatorOpen()) {
+        const leftBtn = findLeftNavToggleButton();
+        if (leftBtn && triggerClick(leftBtn)) {
           STATE.busyUntil = Date.now() + 550;
           STATE.seqTimer = setTimeout(runSequentialAutoCollapse, 600);
           return;
@@ -1461,30 +1490,30 @@ def build_auto_collapse_script(enabled: bool = True, hide_figures: bool = True) 
     let closedInner = false;
     let closedRight = false;
 
-    // Manual button click: mark attempted before clicking and stagger drawer animations cleanly.
+    // Close outer drawer FIRST so inner navigator checks aren't offset by the outer drawer width.
     clearTimers();
-    if (innerOpenBefore && leftBtn) {
-      STATE.innerAttempted = true;
-      closedInner = triggerClick(leftBtn);
-    }
     if (outerOpenBefore && outerBtn) {
       STATE.outerAttempted = true;
-      closedOuter = true;
-      const clickOuter = () => {
-        if (isOuterSidebarOpen()) {
-          const freshOuter = findOuterToggleButton();
-          if (freshOuter) triggerClick(freshOuter);
+      closedOuter = triggerClick(outerBtn);
+    }
+    if (innerOpenBefore && leftBtn) {
+      STATE.innerAttempted = true;
+      closedInner = true;
+      const clickInner = () => {
+        if (isLeftNavigatorOpen()) {
+          const freshLeft = findLeftNavToggleButton();
+          if (freshLeft) triggerClick(freshLeft);
         }
       };
-      if (closedInner) setTimeout(clickOuter, 500);
-      else clickOuter();
+      if (closedOuter) setTimeout(clickInner, 500);
+      else clickInner();
     }
 
     applyFocusStyles();
     let galleryBtnFound = Boolean(findGalleryCollapseButton());
     if (rightOpenBefore) {
       STATE.galleryAttempted = true;
-      const delayGallery = (closedInner ? 500 : 0) + (closedOuter ? 500 : 0);
+      const delayGallery = (closedOuter ? 500 : 0) + (closedInner ? 500 : 0);
       if (delayGallery > 0) {
         closedRight = true;
         setTimeout(() => {
@@ -1650,16 +1679,22 @@ def build_auto_collapse_script(enabled: bool = True, hide_figures: bool = True) 
     }
   }
 
-  window.__uwlibCollapseSidebars = function(force) {
+  window.__uwlibCollapseSidebars = function(force, toggleGalleryIfClosed) {
     if (force) {
       STATE.outerAttempted = false;
       STATE.innerAttempted = false;
       STATE.galleryAttempted = false;
       STATE.busyUntil = 0;
-      return collapseOnce(true, true);
+      const allowToggleOpen =
+        typeof toggleGalleryIfClosed === "boolean" ? toggleGalleryIfClosed : true;
+      return collapseOnce(true, allowToggleOpen);
     }
     startReadyWatcher();
     return { skipped: !isLibraryReady(), scheduled: true };
+  };
+
+  window.__uwlibCloseSidebarsOnly = function() {
+    return window.__uwlibCollapseSidebars(true, false);
   };
 
   window.__uwlibToggleFigures = function(showExplicit) {

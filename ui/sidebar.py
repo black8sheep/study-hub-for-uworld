@@ -220,6 +220,7 @@ class UWorldBrowserDock(QDockWidget):
         self._is_loading = False
         self._is_full_mode = False
         self._last_collapse_url = ""
+        self._force_collapse_on_next_load = False
         self._pending_test_job: dict[str, object] | None = None
         self._test_job_timer = QTimer(self)
         self._test_job_timer.setInterval(950)
@@ -830,7 +831,9 @@ class UWorldBrowserDock(QDockWidget):
             btn.setProperty("class", "uwlib_chip")
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.setToolTip(url)
-            btn.clicked.connect(lambda _checked=False, target=url: self.navigate(target))
+            btn.clicked.connect(
+                lambda _checked=False, lbl=label, target=url: self._on_bookmark_clicked(lbl, target)
+            )
             self._bookmarks_row.addWidget(btn)
 
         self._bookmarks_row.addStretch(1)
@@ -1430,7 +1433,7 @@ class UWorldBrowserDock(QDockWidget):
             "confirm_ticks": 0,
             "removals": 0,
             "attempts": 0,
-            "max_attempts": 14,
+            "max_attempts": 18,
             "last_detail": (
                 "Could not find Create Test fields"
                 if pinned_url
@@ -1500,13 +1503,15 @@ class UWorldBrowserDock(QDockWidget):
                 bad = [str(x).strip() for x in result.get("badQids", []) if str(x).strip()]
                 bad_set = set(bad)
                 remaining = [q for q in qids if q not in bad_set]
+                actually_removed = len(remaining) < len(qids)
                 for q in bad:
                     if q not in skipped:
                         skipped.append(q)
                 job["skipped_qids"] = skipped
-                job["removals"] = int(job.get("removals", 0)) + 1  # type: ignore[arg-type]
+                if actually_removed:
+                    job["removals"] = int(job.get("removals", 0)) + 1  # type: ignore[arg-type]
 
-                if not remaining or int(job["removals"]) > 3:  # type: ignore[arg-type]
+                if not remaining or int(job["removals"]) > 6:  # type: ignore[arg-type]
                     self._cancel_create_test_job()
                     self._set_status(
                         f"No active {label} QIDs left (skipped: {', '.join(skipped)}).", "error"
@@ -1518,9 +1523,11 @@ class UWorldBrowserDock(QDockWidget):
                 job["qids_filled"] = False
                 job["awaiting_confirmation"] = False
                 job["confirm_ticks"] = 0
+                if actually_removed:
+                    job["max_attempts"] = int(job.get("max_attempts", 18)) + 6  # type: ignore[arg-type]
                 QApplication.clipboard().setText(",".join(remaining))
                 self._set_status(
-                    f"Skipped {len(bad)} inactive QID(s) — retrying with {len(remaining)} valid…",
+                    f"Skipped {len(bad)} invalid/wrong-section QID(s) — retrying with {len(remaining)} valid…",
                     "loading",
                 )
             elif state == "clicked_generate":
@@ -1530,10 +1537,10 @@ class UWorldBrowserDock(QDockWidget):
             elif state == "confirming":
                 ticks = int(job.get("confirm_ticks", 0)) + 1  # type: ignore[arg-type]
                 job["confirm_ticks"] = ticks
-                if ticks >= 3:
-                    # No error dialog appeared after ~3 seconds; treat as succeeded.
+                if ticks >= 6:
+                    # No error dialog appeared after ~5.7 seconds; treat as succeeded.
                     self._cancel_create_test_job()
-                    extra = f" (skipped {len(skipped)} inactive)" if skipped else ""
+                    extra = f" (skipped {len(skipped)} invalid)" if skipped else ""
                     self._set_status(
                         f"Generated {label} test ({len(qids)} QIDs){extra} — click Full for full-screen mode!",
                         "ok",
@@ -1599,6 +1606,61 @@ class UWorldBrowserDock(QDockWidget):
             return
         self.ensure_browser_loaded()
         self.navigate(query)
+
+    def _on_bookmark_clicked(self, label: str, url: str) -> None:
+        """Navigate to a pinned bookmark; for Medical Library, auto-close side panels without toggling Figures open."""
+        is_library_chip = "library" in label.lower() or is_live_library_url(url)
+        if not is_library_chip:
+            self._force_collapse_on_next_load = False
+            self.navigate(url)
+            return
+
+        self._cancel_create_test_job()
+        self._last_collapse_url = ""
+        self._force_collapse_on_next_load = True
+
+        current = ""
+        if self._web_view is not None and not self._web_view.url().isEmpty():
+            current = self._web_view.url().toString().strip()
+        same_url = current.rstrip("/").lower() == url.strip().rstrip("/").lower()
+        if not same_url:
+            self.navigate(url)
+
+        # Close immediately if already on Medical Library (or on Angular SPA transitions
+        # where loadFinished does not fire again), with gentle retries for loading pages.
+        for delay_ms in (120, 800, 1650):
+            QTimer.singleShot(delay_ms, self._close_uworld_sidebars_only)
+
+    def _close_uworld_sidebars_only(self) -> None:
+        """Close open UWorld left/outer/figures panels without re-opening closed ones."""
+        if self._web_view is None or self._pending_test_job is not None:
+            return
+        if not is_live_library_url(self._web_view.url().toString()):
+            return
+        js = (
+            "typeof window.__uwlibCloseSidebarsOnly === 'function' "
+            "? window.__uwlibCloseSidebarsOnly() "
+            ": (typeof window.__uwlibCollapseSidebars === 'function' "
+            "? window.__uwlibCollapseSidebars(true, false) "
+            ": { skipped: true })"
+        )
+
+        def _on_closed(result: object) -> None:
+            if not isinstance(result, dict):
+                return
+            if "galleryHidden" in result:
+                self._update_figures_btn_label(bool(result["galleryHidden"]))
+            closed = []
+            if result.get("left"):
+                closed.append("menu")
+            if result.get("inner"):
+                closed.append("navigator")
+            if result.get("right"):
+                closed.append("Figures")
+            if closed:
+                self._set_status(f"Closed {', '.join(closed)} — content centered.", "ok")
+
+        self._web_view.page().runJavaScript(js, _on_closed)
 
     def collapse_uworld_sidebars(self) -> None:
         """Manually trigger collapsing UWorld's sidebars and centering the content."""
@@ -1802,7 +1864,11 @@ class UWorldBrowserDock(QDockWidget):
             self._set_status("Connected — highlight text on a card to search instantly.", "ok")
             self._maybe_autofill_login()
             self._maybe_open_medical_library()
-            self._schedule_python_collapse()
+            if self._force_collapse_on_next_load and is_live_library_url(self._web_view.url().toString() if self._web_view else ""):
+                self._force_collapse_on_next_load = False
+                QTimer.singleShot(450, self._close_uworld_sidebars_only)
+            else:
+                self._schedule_python_collapse()
             self._update_test_qid_polling()
             self._detect_completed_set_on_page()
             QTimer.singleShot(1400, self._detect_completed_set_on_page)

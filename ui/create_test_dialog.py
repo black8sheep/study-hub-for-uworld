@@ -37,7 +37,7 @@ from ..core.session_tracker import (
     format_short_time,
     window_label,
 )
-from .theme import build_settings_qss, get_tokens
+from .theme import build_settings_qss, ensure_combo_popup_fits, fit_all_combos, get_tokens
 
 
 class CreateTestDialog(QDialog):
@@ -56,7 +56,7 @@ class CreateTestDialog(QDialog):
         super().__init__(parent)
         self.setObjectName("uwlib_settings_dialog")
         self.setWindowTitle("Create Custom UWorld Test — UHub")
-        self.resize(540, 485)
+        self.resize(580, 495)
 
         self._config = dict(config)
         self._get_qids_for_step = get_qids_for_step
@@ -69,6 +69,9 @@ class CreateTestDialog(QDialog):
         self._build_ui(step if step in STEPS else "step2")
         self._load_step_qids()
         self._refresh_preview()
+        fit_all_combos(self)
+        ensure_combo_popup_fits(self._step_combo, max_closed_width=165)
+        ensure_combo_popup_fits(self._window_combo, max_closed_width=190)
 
     def _build_ui(self, initial_step: str) -> None:
         outer = QVBoxLayout(self)
@@ -177,6 +180,7 @@ class CreateTestDialog(QDialog):
 
         form = QFormLayout()
         form.setSpacing(8)
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
 
         self._review_track_label = QLabel("Review tab:", opts_card)
         self._review_track_label.setProperty("class", "uwlib_field_label")
@@ -273,6 +277,7 @@ class CreateTestDialog(QDialog):
         if rec_idx >= 0:
             self._window_combo.setItemText(rec_idx, self._format_window_item(RESET_RECORDED, day_h, cust_d))
             self._window_combo.setCurrentIndex(rec_idx)
+            ensure_combo_popup_fits(self._window_combo, max_closed_width=190)
         self._sync_rec_button()
         self._load_step_qids()
         self._refresh_preview()
@@ -301,6 +306,7 @@ class CreateTestDialog(QDialog):
             except TypeError:
                 cnt = len(self._get_qids_for_step(st))
             self._step_combo.setItemText(i, f"{STEP_LABELS[st]} ({cnt})")
+        ensure_combo_popup_fits(self._step_combo, max_closed_width=165)
 
     def _selected_qids(self) -> list[str]:
         all_qids = parse_qid_input(self._qids_input.toPlainText())
