@@ -2,6 +2,10 @@
 
 # UHub — Study Hub for UWorld (Unofficial) — Public Edition
 
+[![Watch 65s Beginner Video Tutorial](docs/media/video_thumbnail.png)](TUTORIAL.md)
+
+> **New to Anki?** Watch the **[65-second Beginner Video Tutorial →](TUTORIAL.md)** *(real Anki screens + click sounds).*
+
 > **Disclaimer:** This is an independent, unofficial community add-on for Anki. It is **not affiliated with, endorsed by, or sponsored by UWorld or Ankitects Pty Ltd**. You must hold your own active, paid UWorld subscription to sign in. This add-on **does not include, redistribute, copy, screenshot, or save copyrighted UWorld images or content**.
 
 ## Preview & Quick Guide
