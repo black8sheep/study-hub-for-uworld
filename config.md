@@ -41,6 +41,7 @@
 - **chat_layout_sizes**: Saved automatically when you drag the dividers in each layout.
 - **chat_panel_height** / **chat_panel_state**: Saved automatically when you resize or collapse the Ask Gemini pane.
 - **chat_card_text**: Whether **+ Card** in the Ask Gemini pane includes the card's text. Set by the pane's **Text** switch. **Images** isn't saved: it's off for every question until you check it.
+- **support_prompt**: Saved automatically. Counts how much you use UHub, only on this computer, to decide when to show one small popup about rating or supporting it. Set it to `{"dismissed": true}` to never see it.
 - **shortcut_toggle_sidebar**: Keyboard shortcut to show/hide the UWorld window.
 - **shortcut_lookup_selection**: Keyboard shortcut to copy selected card text and jump to the UWorld window.
 - **shortcut_toggle_chat**: Keyboard shortcut to show/hide the Ask Gemini pane.

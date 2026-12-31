@@ -523,6 +523,11 @@ class AIChatPanel(QWidget):
         """Whether any of the pane shows. A collapsed bar isn't left behind once UHub closes."""
         return self._state == CHAT_OPEN or (self._state == CHAT_COLLAPSED and self._uhub_open)
 
+    def is_in_use(self) -> bool:
+        """Whether someone is typing here, has an unsent question, or is waiting for an answer."""
+        typing = self._input.hasFocus() or bool(self._input.toPlainText().strip())
+        return self._busy or (self.is_shown and typing)
+
     def set_uhub_open(self, is_open: bool) -> None:
         if is_open == self._uhub_open:
             return

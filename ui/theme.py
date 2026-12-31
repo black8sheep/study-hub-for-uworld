@@ -500,6 +500,61 @@ def build_settings_qss(t: PaletteTokens) -> str:
     """
 
 
+def build_support_qss(t: PaletteTokens) -> str:
+    """Extra styles for the support popup, layered on the Settings stylesheet."""
+    line = _solid(t.border, t.surface)
+    strong_line = _solid(t.border_strong, t.surface_elevated)
+    return f"""
+    QDialog#uwlib_support_dialog {{
+      background: {t.surface};
+    }}
+    QFrame.uwlib_card {{
+      border: 1px solid {line};
+    }}
+    QLabel.uwlib_support_heading {{
+      color: {t.text};
+      font-size: 15px;
+      font-weight: 700;
+    }}
+    QLabel.uwlib_support_note {{
+      color: {t.text_muted};
+      font-size: 12px;
+    }}
+    QPushButton#uwlib_support_rate, QPushButton#uwlib_support_coffee {{
+      padding: 8px 14px;
+    }}
+    QPushButton#uwlib_support_rate {{
+      background: {t.surface};
+      border: 1px solid {strong_line};
+    }}
+    QPushButton#uwlib_support_rate:hover {{
+      background: {t.hover_bg};
+    }}
+    QPushButton#uwlib_support_coffee {{
+      background: #ffdd00;
+      color: #111827;
+      border: 1px solid #eab308;
+    }}
+    QPushButton#uwlib_support_coffee:hover {{
+      background: #fde047;
+    }}
+    QPushButton.uwlib_support_quiet {{
+      background: transparent;
+      color: {t.text_muted};
+      border: 1px solid transparent;
+      padding: 5px 8px;
+      font-weight: 500;
+    }}
+    QPushButton.uwlib_support_quiet:hover {{
+      background: {t.hover_bg};
+      color: {t.text};
+    }}
+    QPushButton:focus {{
+      border-color: {t.accent};
+    }}
+    """
+
+
 def _solid(color: str, base: str) -> str:
     """Flatten a see-through color, because Qt draws those with ragged rounded corners."""
     if not color.startswith("rgba("):

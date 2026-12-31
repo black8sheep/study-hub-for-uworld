@@ -1981,6 +1981,9 @@ class UWorldBrowserDock(QDockWidget):
         else:
             self._width_ratio = ratio
 
+    def is_full_mode(self) -> bool:
+        return self._is_full_mode
+
     def exit_full_mode(self) -> None:
         if self._is_full_mode:
             self.set_full_mode(False)

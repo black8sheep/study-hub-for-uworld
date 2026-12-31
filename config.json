@@ -50,6 +50,7 @@
   "chrome_bridge_enabled": true,
   "chrome_bridge_port": 47683,
   "chrome_bridge_token": "",
+  "support_prompt": {},
   "shortcut_toggle_sidebar": "Ctrl+Shift+U",
   "shortcut_lookup_selection": "Ctrl+Alt+U",
   "shortcut_toggle_chat": "Ctrl+Shift+G"

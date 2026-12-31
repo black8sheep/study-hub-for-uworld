@@ -42,6 +42,7 @@ from .core.set_scheduler import (
     apply_set_conversion,
     inspect_matching_cards,
 )
+from .core.support_prompt import CONFIG_KEY as SUPPORT_PROMPT, SupportPrompt
 from .core.uworld_scripts import build_card_selection_script
 from .ui.ai_chat_panel import CHAT_COLLAPSED, CHAT_HIDDEN, CHAT_OPEN, AIChatPanel, ChatEvents
 from .ui.card_images import can_read_image, load_images
@@ -49,16 +50,19 @@ from .ui.chat_layout import ChatLayoutManager, in_view
 from .ui.convert_set_dialog import ConvertSetDialog
 from .ui.settings_dialog import SettingsDialog
 from .ui.sidebar import UWorldBrowserDock
+from .ui.support_dialog import SupportDialog
 
 ADDON_DIR = Path(__file__).resolve().parent
 BROWSER_PROFILE_DIR = ADDON_DIR / "user_files" / "browser_profile"
 MISSED_QIDS_PATH = ADDON_DIR / "user_files" / "missed_qids.json"
 BUY_ME_A_COFFEE_URL = "https://buymeacoffee.com/sleepblacksheep"
-ADDON_VERSION = "0.1.22"
+ANKIWEB_URL = "https://ankiweb.net/shared/info/1774917853"
+ADDON_VERSION = "0.1.23"
 
 _tracker = MissedSessionTracker(storage_path=MISSED_QIDS_PATH)
 _browser_dock: UWorldBrowserDock | None = None
 _settings_dialog: SettingsDialog | None = None
+_support_dialog: SupportDialog | None = None
 _chat: ChatLayoutManager | None = None
 _reviewed_card_id: int | None = None  # The last card shown, so a new one starts a new chat
 _shortcuts: list[QShortcut] = []
@@ -73,6 +77,12 @@ def _get_config() -> dict[str, Any]:
         cfg = mw.addonManager.getConfig(__name__)
         _cached_config = dict(cfg) if isinstance(cfg, dict) else {}
     return dict(_cached_config)
+
+
+_support_prompt = SupportPrompt(
+    load=lambda: _get_config().get(SUPPORT_PROMPT),
+    save=lambda state: _update_config({SUPPORT_PROMPT: state}),
+)
 
 
 def _apply_tracker_window(cfg: dict[str, Any] | None = None) -> None:
@@ -106,13 +116,15 @@ def _save_config(new_config: dict[str, Any]) -> None:
     _cached_config = dict(new_config)
     # Settings holds a snapshot, so keep any chat pane changes made while it was open.
     layout_choice = _cached_config.pop("chat_layout_choice", None)
-    for name in ("chat_panel_height", "chat_panel_state", "chat_layout", "chat_layout_sizes"):
+    for name in ("chat_panel_height", "chat_panel_state", "chat_layout", "chat_layout_sizes", SUPPORT_PROMPT):
         if name in old:
             _cached_config[name] = old[name]
     mw.addonManager.writeConfig(__name__, _cached_config)
     _apply_tracker_window(_cached_config)
     _sync_revlog_missed()
     _sync_chrome_bridge()
+    if _support_dialog is not None:
+        _support_dialog.apply_theme(_cached_config.get("font_scale"))
     if _browser_dock is not None:
         _browser_dock.refresh_bookmarks()  # Also updates missed-card badge & footer status
         _browser_dock.apply_browser_settings()
@@ -598,6 +610,7 @@ def _toggle_browser() -> None:
     opening = not dock.isVisible()
     dock.setVisible(opening)
     if opening:
+        _support_prompt.record_use()
         _sync_revlog_missed()
         dock.ensure_initial_layout()
         dock.raise_()
@@ -618,6 +631,7 @@ def _lookup_selected_text() -> None:
 
     selected = (web.selectedText() or "").strip() if web is not None else ""
     if selected:
+        _support_prompt.record_use(interactions=1)
         dock.lookup_in_uworld(selected)
     else:
         dock.ensure_browser_loaded()
@@ -662,6 +676,7 @@ def _on_js_message(handled: tuple[bool, Any], message: str, context: Any) -> tup
         gemini_in_view=_chat is not None and _chat.is_in_view(),
     )
     if target == UWORLD:
+        _support_prompt.record_use(interactions=1)
         _browser_dock.lookup_in_uworld(term)
     elif target == GEMINI:
         _chat.panel.insert_highlight(clean_selection(term))
@@ -681,6 +696,7 @@ def _on_webview_context_menu(webview: Any, menu: Any) -> None:
         dock.show()
         dock.ensure_initial_layout()
         dock.raise_()
+        _support_prompt.record_use(interactions=1)
         dock.lookup_in_uworld(selected)
 
     action.triggered.connect(_trigger)
@@ -783,15 +799,20 @@ def _leave_chat() -> None:
 
 
 def _on_chat_state_changed(height: int, state: str) -> None:
+    just_closed = state == CHAT_HIDDEN and _get_config().get("chat_panel_state", CHAT_HIDDEN) != CHAT_HIDDEN
     _update_config({"chat_panel_height": height, "chat_panel_state": state})
     if _chat is not None:
         _chat.sync_visibility()
     _sync_ai_button()
+    if just_closed:
+        _offer_support_prompt_soon()
 
 
 def _on_browser_changed(*_args: Any) -> None:
     if _chat is not None:
         _chat.on_browser_changed()
+    if not _is_dock_open():
+        _offer_support_prompt_soon()
 
 
 def _current_card() -> CardAttachment | None:
@@ -826,11 +847,18 @@ def _on_reviewer_did_show_answer(card: Any) -> None:
         _chat.panel.update_card(card.id)
 
 
-def _on_state_did_change(*_args: Any) -> None:
+def _on_state_did_change(new_state: str = "", old_state: str = "", *_args: Any) -> None:
     if _chat is not None:
         _chat.panel.set_card_available(mw.state == "review")
         _sync_note_button()
         _chat.sync_card_shortcuts()  # Anki makes new shortcuts for each screen.
+    if new_state == "review":
+        if _support_dialog is not None:
+            _support_dialog.close()  # Already snoozed when it opened.
+    elif old_state in ("review", "overview"):
+        _support_prompt.flush()
+        if new_state == "deckBrowser":
+            _offer_support_prompt_soon()
 
 
 def _update_config(changes: dict[str, Any]) -> None:
@@ -857,6 +885,7 @@ def _send_to_gemini(
     turns: list[Turn], events: ChatEvents, system: str = SYSTEM_PROMPT
 ) -> Callable[[], None]:
     """Stream Gemini's answer in the background. Returns a function that cancels it."""
+    _support_prompt.record_use(interactions=1)
     model = _gemini_model()
     cancelled = threading.Event()
     last_update = 0.0
@@ -904,6 +933,61 @@ def _send_to_gemini(
     except TypeError:  # Older Anki versions don't have uses_collection.
         mw.taskman.run_in_background(_task, _on_done)
     return cancelled.set
+
+
+def _offer_support_prompt_soon() -> None:
+    """Check once the screen has settled, because closing a pane also moves the focus."""
+    if _support_prompt.is_due():
+        QTimer.singleShot(600, _maybe_show_support_prompt)
+
+
+def _is_user_busy() -> bool:
+    """Whether a popup now would interrupt a review, a UWorld block, typing or another window."""
+    if mw.state not in ("deckBrowser", "overview") or not mw.isActiveWindow() or mw.progress.busy():
+        return True
+    if QApplication.activeModalWidget() is not None or QApplication.activePopupWidget() is not None:
+        return True
+    if _settings_dialog is not None:
+        return True
+    if _chat is not None and _chat.panel.is_in_use():
+        return True
+    if _is_dock_open():
+        focus = QApplication.focusWidget()
+        return _browser_dock.is_full_mode() or (focus is not None and _browser_dock.isAncestorOf(focus))
+    return False
+
+
+def _maybe_show_support_prompt() -> None:
+    if _support_dialog is None and _support_prompt.is_due() and not _is_user_busy():
+        _show_support_prompt()
+
+
+def _show_support_prompt() -> None:
+    """Open the popup the same way as Settings, so it stays with Anki in macOS fullscreen."""
+    global _support_dialog
+
+    def _open_and_dismiss(url: str) -> None:
+        _support_prompt.dismiss()
+        openLink(url)
+
+    dialog = SupportDialog(
+        parent=mw,
+        font_scale=_get_config().get("font_scale"),
+        on_rate=lambda: _open_and_dismiss(ANKIWEB_URL),
+        on_coffee=lambda: _open_and_dismiss(BUY_ME_A_COFFEE_URL),
+        on_later=_support_prompt.snooze,
+        on_never=_support_prompt.dismiss,
+    )
+    dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+    dialog.finished.connect(_clear_support_ref)
+    _support_dialog = dialog
+    _support_prompt.snooze()  # Closing the popup any other way, or quitting Anki, means "Maybe later".
+    dialog.show()
+
+
+def _clear_support_ref(*_args: Any) -> None:
+    global _support_dialog
+    _support_dialog = None
 
 
 def _clear_browser_data() -> None:
@@ -1026,13 +1110,15 @@ def _register_menu_and_shortcuts() -> None:
 
 def _on_reviewer_did_answer_card(reviewer: Any, card: Any, ease: int) -> None:
     """Immediately record UWorld QIDs whenever the user presses Again (ease == 1)."""
+    tags = card.note().tags if hasattr(card, "note") else []
+    if extract_uworld_qids(tags):
+        _support_prompt.record_use(interactions=1)
     if ease != 1:
         return
     cfg = _get_config()
     unassigned_step = str(cfg.get("unassigned_qid_step", "")).strip().lower()
     if not unassigned_step:
         unassigned_step = str(cfg.get("study_exam", "")).strip().lower()
-    tags = card.note().tags if hasattr(card, "note") else []
     added = _tracker.record_missed_tags(tags, unassigned_step=unassigned_step)
     if _browser_dock is not None:
         _browser_dock.refresh_missed_counts(added=added)
@@ -1091,6 +1177,8 @@ def _on_theme_changed() -> None:
         _browser_dock.apply_theme()
     if _chat is not None:
         _chat.apply_theme()
+    if _support_dialog is not None:
+        _support_dialog.apply_theme(_get_config().get("font_scale"))
     _sync_ai_button()
     _sync_home_buttons_theme()
 
@@ -1443,6 +1531,7 @@ def _init() -> None:
     if close_hook is not None and hasattr(close_hook, "append"):
         close_hook.append(_stop_chrome_bridge)
         close_hook.append(_save_layout_on_close)
+        close_hook.append(_support_prompt.flush)
     profile_open_hook = getattr(gui_hooks, "profile_did_open", None)
     if profile_open_hook is not None and hasattr(profile_open_hook, "append"):
         profile_open_hook.append(_sync_revlog_missed)
