@@ -9,6 +9,7 @@ from typing import Callable
 from aqt.qt import (
     QAction,
     QApplication,
+    QColor,
     QDockWidget,
     QHBoxLayout,
     QIcon,
@@ -16,8 +17,12 @@ from aqt.qt import (
     QLabel,
     QLineEdit,
     QMenu,
+    QPainter,
+    QPen,
+    QPixmap,
     QProgressBar,
     QPushButton,
+    QRectF,
     QSize,
     Qt,
     QTextBrowser,
@@ -122,6 +127,34 @@ def _enable_web_setting(settings_obj: object, attr_name: str, value: bool) -> No
             settings_obj.setAttribute(flag, value)  # type: ignore[attr-defined]
         except Exception:
             pass
+
+
+def _make_sidebar_toggle_icon(color_hex: str) -> QIcon:
+    """Paint a crisp Safari-style sidebar toggle icon matching the active theme."""
+    pix = QPixmap(36, 36)
+    pix.setDevicePixelRatio(2.0)
+    pix.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pix)
+    try:
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        fg = QColor(color_hex)
+        fill = QColor(fg)
+        fill.setAlpha(46)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(fill)
+        painter.drawRoundedRect(QRectF(2.0, 3.0, 5.5, 12.0), 1.5, 1.5)
+
+        pen = QPen(fg, 1.45)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        painter.setPen(pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawRoundedRect(QRectF(1.75, 2.75, 14.5, 12.5), 2.6, 2.6)
+        painter.drawLine(7, 3, 7, 15)
+        painter.drawLine(4, 6, 5, 6)
+        painter.drawLine(4, 9, 5, 9)
+    finally:
+        painter.end()
+    return QIcon(pix)
 
 
 def _make_pill_group(parent: QWidget) -> tuple[QWidget, QHBoxLayout]:
@@ -320,8 +353,17 @@ class UWorldBrowserDock(QDockWidget):
         zoom_row.addWidget(self._zoom_in_btn)
         toolbar.addWidget(zoom_group)
 
-        # Clean Utility Actions Pill (compact: More menu + Close)
+        # Clean Utility Actions Pill (compact: Toggle Sidebars + More menu + Close)
         util_group, util_row = _make_pill_group(toolbar_bar)
+        self._toggle_sidebars_btn = QToolButton(util_group)
+        self._toggle_sidebars_btn.setProperty("class", "uwlib_icon_btn")
+        self._toggle_sidebars_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._toggle_sidebars_btn.setToolTip(
+            "Toggle UWorld sidebars (close/open navigation menu & library panels)"
+        )
+        self._toggle_sidebars_btn.setIconSize(QSize(15, 15))
+        self._toggle_sidebars_btn.setIcon(_make_sidebar_toggle_icon(self._tokens.text))
+        self._toggle_sidebars_btn.clicked.connect(self._on_toggle_sidebars_clicked)
         self._more_btn = self._icon_btn(
             "⋯", "More actions (sidebars, pin page, browser, settings)", self._show_more_menu, util_group
         )
@@ -331,6 +373,7 @@ class UWorldBrowserDock(QDockWidget):
         self._close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._close_btn.setToolTip("Hide UHub (Ctrl+Shift+U)")
         self._close_btn.clicked.connect(self.hide)
+        util_row.addWidget(self._toggle_sidebars_btn)
         util_row.addWidget(self._more_btn)
         util_row.addWidget(self._close_btn)
         toolbar.addWidget(util_group)
@@ -475,6 +518,8 @@ class UWorldBrowserDock(QDockWidget):
         self._applied_is_dark = new_tokens.is_dark
         self._tokens = new_tokens
         self._root.setStyleSheet(build_sidebar_qss(self._tokens))
+        if hasattr(self, "_toggle_sidebars_btn"):
+            self._toggle_sidebars_btn.setIcon(_make_sidebar_toggle_icon(self._tokens.text))
         self._update_width_pills()
 
     def _set_status(self, message: str, state: str = "ok") -> None:
@@ -1661,6 +1706,30 @@ class UWorldBrowserDock(QDockWidget):
                 self._set_status(f"Closed {', '.join(closed)} — content centered.", "ok")
 
         self._web_view.page().runJavaScript(js, _on_closed)
+
+    def _on_toggle_sidebars_clicked(self) -> None:
+        """Toggle UWorld sidebars in Medical Library, or the outer navigation menu elsewhere."""
+        if self._web_view is None:
+            return
+        url_str = self._web_view.url().toString()
+        if is_live_library_url(url_str):
+            self.collapse_uworld_sidebars()
+            return
+        js = (
+            "(() => {"
+            " const btn = document.querySelector('a.toggle-btn[aria-label=\"Toggle navigation menu\"], a.toggle-btn, [aria-label=\"Toggle navigation menu\"]');"
+            " if (btn) { btn.click(); return { ok: true }; }"
+            " return { ok: false };"
+            "})();"
+        )
+
+        def _on_toggled(result: object) -> None:
+            if isinstance(result, dict) and result.get("ok"):
+                self._set_status("Toggled UWorld sidebar menu.", "ok")
+            else:
+                self._set_status("No UWorld sidebar menu on this page.", "ok")
+
+        self._web_view.page().runJavaScript(js, _on_toggled)
 
     def collapse_uworld_sidebars(self) -> None:
         """Manually trigger collapsing UWorld's sidebars and centering the content."""
