@@ -254,6 +254,8 @@ class UWorldBrowserDock(QDockWidget):
         self._is_full_mode = False
         self._last_collapse_url = ""
         self._force_collapse_on_next_load = False
+        self._library_search_history: list[str] = []
+        self._library_search_idx: int = -1
         self._pending_test_job: dict[str, object] | None = None
         self._test_job_timer = QTimer(self)
         self._test_job_timer.setInterval(950)
@@ -797,11 +799,36 @@ class UWorldBrowserDock(QDockWidget):
             openLink(target_url)
         return True
 
-    def search_in_uworld_page(self, query: str) -> bool:
+    def _record_library_search(self, query: str) -> None:
+        """Append a Medical Library search query to the in-session Back/Forward stack."""
+        clean = " ".join(query.split()).strip()
+        if not clean:
+            return
+        if (
+            0 <= self._library_search_idx < len(self._library_search_history)
+            and self._library_search_history[self._library_search_idx].lower() == clean.lower()
+        ):
+            return
+        if self._library_search_idx < len(self._library_search_history) - 1:
+            self._library_search_history = self._library_search_history[: self._library_search_idx + 1]
+        self._library_search_history.append(clean)
+        if len(self._library_search_history) > 50:
+            self._library_search_history = self._library_search_history[-50:]
+        self._library_search_idx = len(self._library_search_history) - 1
+        self._update_nav_buttons()
+
+    def search_in_uworld_page(
+        self,
+        query: str,
+        record_history: bool = True,
+        status_label: str = "",
+    ) -> bool:
         """Copy `query` and type/submit it directly into UWorld's live in-app search bar."""
         clean = query.strip()
         if not clean:
             return False
+        if record_history:
+            self._record_library_search(clean)
         QApplication.clipboard().setText(clean)
         if self._web_view is None:
             tooltip(f"Copied “{clean}” — paste into UWorld's search bar")
@@ -812,8 +839,10 @@ class UWorldBrowserDock(QDockWidget):
         def _on_result(result: object) -> None:
             ok = isinstance(result, dict) and bool(result.get("ok"))
             if ok:
-                tooltip(f"Searching UWorld for “{clean}”")
-                self._set_status(f"Searched for “{clean}”", "ok")
+                msg = status_label or f"Searched for “{clean}”"
+                if not status_label:
+                    tooltip(f"Searching UWorld for “{clean}”")
+                self._set_status(msg, "ok")
             else:
                 tooltip(f"Copied “{clean}” — open Medical Library to search")
 
@@ -1897,11 +1926,70 @@ class UWorldBrowserDock(QDockWidget):
         self.navigate(self._url_bar.text())
 
     def _go_back(self) -> None:
-        if self._web_view is not None:
+        if self._web_view is None:
+            return
+        shift_held = bool(QApplication.keyboardModifiers() & Qt.KeyboardModifier.ShiftModifier)
+        if shift_held or not is_live_library_url(self._web_view.url().toString()):
             self._web_view.back()
+            return
+
+        def _step_back(drained: object) -> None:
+            if isinstance(drained, list):
+                for item in drained:
+                    if isinstance(item, str):
+                        self._record_library_search(item)
+
+            if self._library_search_idx > 0:
+                self._library_search_idx -= 1
+                term = self._library_search_history[self._library_search_idx]
+                pos = f"{self._library_search_idx + 1}/{len(self._library_search_history)}"
+                self._update_nav_buttons()
+                self.search_in_uworld_page(
+                    term,
+                    record_history=False,
+                    status_label=f"Back to search: “{term}” ({pos})",
+                )
+                return
+
+            if self._web_view is None:
+                return
+            history = self._web_view.history()
+            if history.canGoBack():
+                back_url = history.backItem().url().toString()
+                if is_live_library_url(back_url):
+                    self._web_view.back()
+                    return
+            self._set_status(
+                "Already at first Medical Library search (Shift+click ‹ for browser back).",
+                "ok",
+            )
+
+        self._web_view.page().runJavaScript(
+            "typeof window.__uwlibDrainUserSearches === 'function' ? window.__uwlibDrainUserSearches() : []",
+            _step_back,
+        )
 
     def _go_forward(self) -> None:
-        if self._web_view is not None:
+        if self._web_view is None:
+            return
+        shift_held = bool(QApplication.keyboardModifiers() & Qt.KeyboardModifier.ShiftModifier)
+        if shift_held or not is_live_library_url(self._web_view.url().toString()):
+            self._web_view.forward()
+            return
+
+        if self._library_search_idx < len(self._library_search_history) - 1:
+            self._library_search_idx += 1
+            term = self._library_search_history[self._library_search_idx]
+            pos = f"{self._library_search_idx + 1}/{len(self._library_search_history)}"
+            self._update_nav_buttons()
+            self.search_in_uworld_page(
+                term,
+                record_history=False,
+                status_label=f"Forward to search: “{term}” ({pos})",
+            )
+            return
+
+        if self._web_view.history().canGoForward():
             self._web_view.forward()
 
     def _reload_page(self) -> None:
@@ -2096,8 +2184,17 @@ class UWorldBrowserDock(QDockWidget):
             self._refresh_btn.setEnabled(False)
             return
         history = self._web_view.history()
-        self._back_btn.setEnabled(history.canGoBack())
-        self._fwd_btn.setEnabled(history.canGoForward())
+        in_lib = is_live_library_url(self._web_view.url().toString())
+        can_search_back = self._library_search_idx > 0
+        can_search_fwd = self._library_search_idx < len(self._library_search_history) - 1
+        self._back_btn.setEnabled(history.canGoBack() or (in_lib and can_search_back))
+        self._fwd_btn.setEnabled(history.canGoForward() or (in_lib and can_search_fwd))
+        self._back_btn.setToolTip(
+            "Back to previous search (Shift+click for browser back)" if in_lib else "Back"
+        )
+        self._fwd_btn.setToolTip(
+            "Forward to next search (Shift+click for browser forward)" if in_lib else "Forward"
+        )
         self._refresh_btn.setEnabled(True)
 
     def _open_current_external(self) -> None:

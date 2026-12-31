@@ -33,7 +33,7 @@ ADDON_DIR = Path(__file__).resolve().parent
 BROWSER_PROFILE_DIR = ADDON_DIR / "user_files" / "browser_profile"
 MISSED_QIDS_PATH = ADDON_DIR / "user_files" / "missed_qids.json"
 BUY_ME_A_COFFEE_URL = "https://buymeacoffee.com/sleepblacksheep"
-ADDON_VERSION = "0.1.20"
+ADDON_VERSION = "0.1.21"
 
 _tracker = MissedSessionTracker(storage_path=MISSED_QIDS_PATH)
 _browser_dock: UWorldBrowserDock | None = None
@@ -436,10 +436,15 @@ def _sync_home_buttons_visibility() -> None:
         f"    const el = document.getElementById(id);"
         f"    if (el) el.style.display = show ? (el.dataset.uwDisplay || 'inline-block') : 'none';"
         f"  }}"
+        f"  const homeTd = document.getElementById('uwlib-home-td');"
+        f"  if (homeTd) homeTd.style.display = show ? '' : 'none';"
         f"  if (typeof window.__uwlibCenterReviewerFooter === 'function') window.__uwlibCenterReviewerFooter();"
         f"}})();"
     )
-    views = [getattr(mw, "deckBrowser", None), getattr(mw, "overview", None)]
+    deck_browser = getattr(mw, "deckBrowser", None)
+    views = [deck_browser, getattr(mw, "overview", None)]
+    if deck_browser is not None:
+        views.append(getattr(deck_browser, "bottom", None))
     reviewer = getattr(mw, "reviewer", None)
     if reviewer is not None:
         views.append(getattr(reviewer, "bottom", None))
@@ -662,7 +667,10 @@ def _sync_home_buttons_theme() -> None:
         f"  }}"
         f"}})();"
     )
-    views = [getattr(mw, "deckBrowser", None), getattr(mw, "overview", None)]
+    deck_browser = getattr(mw, "deckBrowser", None)
+    views = [deck_browser, getattr(mw, "overview", None)]
+    if deck_browser is not None:
+        views.append(getattr(deck_browser, "bottom", None))
     reviewer = getattr(mw, "reviewer", None)
     if reviewer is not None:
         views.append(getattr(reviewer, "bottom", None))
@@ -705,16 +713,21 @@ def _uhub_button_inner_html() -> str:
     return f"<span>UHub</span>{logo_html}"
 
 
-def _on_deck_browser_will_render_content(deck_browser: Any, content: Any) -> None:
-    """Place a sleek 'UHub [logo]' button immediately to the right of the deck settings gear icon."""
-    style = _home_button_style("position:absolute; top:14px; right:18px; z-index:999; ")
+def _inject_deck_browser_bottom_button(web_content: Any) -> None:
+    """Place a centered 'UHub [logo]' button beside Get Shared / Create Deck / Import File."""
+    if not hasattr(web_content, "body") or not isinstance(web_content.body, str):
+        return
     hidden_flag = "true" if _is_dock_open() else "false"
-    bg, _fg, _border, hover = _uhub_button_palette()
+    display_css = "none" if _is_dock_open() else "inline-flex"
+    bg, fg, border, hover = _uhub_button_palette()
     button_html = (
         f'<button id="uwlib-home-btn" type="button" data-uw-display="inline-flex" data-uw-bg="{bg}" data-uw-hover="{hover}" '
         'onclick="pycmd(\'uwlib_toggle\'); return false;" '
         'title="Open UHub (Ctrl+Shift+U)" '
-        f'style="{style}" '
+        f'style="display:{display_css}; align-items:center; justify-content:center; gap:6px; white-space:nowrap; '
+        f"margin:0; padding:0 11px; box-sizing:border-box; font-family:inherit; font-size:13px; font-weight:400; line-height:1.25; "
+        f"vertical-align:middle; color:{fg}; background:{bg}; border:1px solid {border}; border-radius:6px; "
+        'cursor:pointer; transition:background 0.15s ease;" '
         'onmouseover="this.style.background=this.dataset.uwHover" '
         'onmouseout="this.style.background=this.dataset.uwBg">'
         f"{_uhub_button_inner_html()}"
@@ -722,34 +735,70 @@ def _on_deck_browser_will_render_content(deck_browser: Any, content: Any) -> Non
         "<script>"
         "(() => {"
         f"  window.__uwlibHomeBtnHidden = {hidden_flag};"
-        "  function positionBtn() {"
+        "  function placeDeckBottomBtn() {"
         "    const btn = document.getElementById('uwlib-home-btn');"
         "    if (!btn) return;"
         "    btn.style.display = window.__uwlibHomeBtnHidden ? 'none' : 'inline-flex';"
-        "    if (window.__uwlibHomeBtnHidden) return;"
-        "    const gear = document.querySelector('tr.deck td.optscol a, tr.deck td.opts a, td.optscol a, td.opts a, tr.deck td.optscol, td.optscol');"
-        "    if (!gear) return;"
-        "    const gr = gear.getBoundingClientRect();"
-        "    const row = gear.closest ? gear.closest('tr') : null;"
-        "    const anchorRight = row ? Math.max(gr.right, row.getBoundingClientRect().right) : gr.right;"
-        "    const bw = btn.offsetWidth || 84;"
-        "    const bh = btn.offsetHeight || 26;"
-        "    const maxLeft = Math.max(8, window.innerWidth - bw - 10);"
-        "    const left = Math.min(anchorRight + 14, maxLeft);"
-        "    const top = Math.max(6, gr.top + (gr.height - bh) / 2 + window.scrollY);"
-        "    btn.style.right = 'auto';"
-        "    btn.style.left = Math.round(left + window.scrollX) + 'px';"
-        "    btn.style.top = Math.round(top) + 'px';"
+        "    const buttons = Array.from(document.querySelectorAll('button'));"
+        "    const importBtn = buttons.find(b => b.id !== 'uwlib-home-btn' && "
+        "      ((b.getAttribute('onclick') || '').includes(\"pycmd('import')\") || /^import\\s*file$/i.test((b.textContent || '').trim())));"
+        "    const createBtn = buttons.find(b => b.id !== 'uwlib-home-btn' && /^create\\s*deck$/i.test((b.textContent || '').trim()));"
+        "    const sharedBtn = buttons.find(b => b.id !== 'uwlib-home-btn' && /^get\\s*shared$/i.test((b.textContent || '').trim()));"
+        "    const anchor = importBtn || createBtn || sharedBtn;"
+        "    if (!anchor || !anchor.parentNode) return;"
+        "    const cs = window.getComputedStyle(anchor);"
+        "    if (cs.fontFamily) btn.style.fontFamily = cs.fontFamily;"
+        "    if (cs.fontSize) btn.style.fontSize = cs.fontSize;"
+        "    if (cs.fontWeight) btn.style.fontWeight = cs.fontWeight;"
+        "    const ar = anchor.getBoundingClientRect();"
+        "    if (ar.height >= 20) {"
+        "      btn.style.height = Math.round(ar.height) + 'px';"
+        "    } else {"
+        "      btn.style.paddingTop = '4px';"
+        "      btn.style.paddingBottom = '4px';"
+        "    }"
+        "    const parent = anchor.parentNode;"
+        "    if (parent.tagName === 'TD' && parent.parentNode) {"
+        "      const tr = parent.parentNode;"
+        "      const tbl = tr.closest ? tr.closest('table') : null;"
+        "      if (tbl) { tbl.style.margin = '0 auto'; tbl.style.width = 'auto'; }"
+        "      let td = document.getElementById('uwlib-home-td');"
+        "      if (!td) {"
+        "        td = document.createElement('td');"
+        "        td.id = 'uwlib-home-td';"
+        "        td.style.padding = parent.style.padding || '0 0 0 6px';"
+        "        td.style.verticalAlign = 'middle';"
+        "        tr.appendChild(td);"
+        "      }"
+        "      if (btn.parentNode !== td) td.appendChild(btn);"
+        "      td.style.display = window.__uwlibHomeBtnHidden ? 'none' : '';"
+        "      return;"
+        "    }"
+        "    if (anchor.nextSibling !== btn) {"
+        "      parent.insertBefore(btn, anchor.nextSibling);"
+        "    }"
+        "    for (const b of [sharedBtn, createBtn, importBtn]) {"
+        "      if (b) { b.style.marginLeft = '0'; b.style.marginRight = '0'; }"
+        "    }"
+        "    parent.style.display = 'flex';"
+        "    parent.style.flexWrap = 'wrap';"
+        "    parent.style.alignItems = 'center';"
+        "    parent.style.justifyContent = 'center';"
+        "    parent.style.gap = '6px';"
+        "    parent.style.width = '100%';"
+        "    parent.style.margin = '0 auto';"
+        "    parent.style.boxSizing = 'border-box';"
+        "    if (document.body) { document.body.style.textAlign = 'center'; }"
         "  }"
-        "  positionBtn();"
-        "  setTimeout(positionBtn, 60);"
-        "  setTimeout(positionBtn, 250);"
-        "  window.addEventListener('resize', positionBtn);"
+        "  window.__uwlibPlaceDeckBottomBtn = placeDeckBottomBtn;"
+        "  placeDeckBottomBtn();"
+        "  setTimeout(placeDeckBottomBtn, 60);"
+        "  setTimeout(placeDeckBottomBtn, 250);"
+        "  window.addEventListener('resize', placeDeckBottomBtn);"
         "})();"
         "</script>"
     )
-    if hasattr(content, "stats") and isinstance(content.stats, str):
-        content.stats += button_html
+    web_content.body += button_html
 
 
 def _on_overview_will_render_content(overview: Any, content: Any) -> None:
@@ -822,7 +871,16 @@ def _get_logo_data_url() -> str:
 
 
 def _on_webview_will_set_content(web_content: Any, context: Any) -> None:
-    """Add a sleek 'UHub [logo]' button to the right of 'More ▾' on the reviewer bottom bar."""
+    """Add a sleek 'UHub [logo]' button to Deck Browser footer and Reviewer bottom bar."""
+    deck_browser = getattr(mw, "deckBrowser", None)
+    deck_bottom = getattr(deck_browser, "bottom", None) if deck_browser is not None else None
+    is_deck_bottom = (deck_bottom is not None and context is deck_bottom) or (
+        context is not None and context.__class__.__name__ == "DeckBrowserBottomBar"
+    )
+    if is_deck_bottom:
+        _inject_deck_browser_bottom_button(web_content)
+        return
+
     reviewer = getattr(mw, "reviewer", None)
     bottom = getattr(reviewer, "bottom", None) if reviewer is not None else None
     is_bottom = (bottom is not None and context is bottom) or (
@@ -960,9 +1018,6 @@ def _init() -> None:
     web_content_hook = getattr(gui_hooks, "webview_will_set_content", None)
     if web_content_hook is not None and hasattr(web_content_hook, "append"):
         web_content_hook.append(_on_webview_will_set_content)
-    deck_hook = getattr(gui_hooks, "deck_browser_will_render_content", None)
-    if deck_hook is not None and hasattr(deck_hook, "append"):
-        deck_hook.append(_on_deck_browser_will_render_content)
     overview_hook = getattr(gui_hooks, "overview_will_render_content", None)
     if overview_hook is not None and hasattr(overview_hook, "append"):
         overview_hook.append(_on_overview_will_render_content)

@@ -1727,6 +1727,13 @@ def build_auto_collapse_script(enabled: bool = True, hide_figures: bool = True) 
     return runSearch(term);
   };
 
+  STATE.userSearches = Array.isArray(STATE.userSearches) ? STATE.userSearches : [];
+  window.__uwlibDrainUserSearches = function() {
+    const out = STATE.userSearches.slice();
+    STATE.userSearches.length = 0;
+    return out;
+  };
+
   if (!STATE.hooked) {
     STATE.hooked = true;
     const origPush = history.pushState;
@@ -1743,6 +1750,25 @@ def build_auto_collapse_script(enabled: bool = True, hide_figures: bool = True) 
     };
     window.addEventListener("popstate", () => setTimeout(scheduleForRoute, 60));
     window.addEventListener("hashchange", () => setTimeout(scheduleForRoute, 60));
+
+    // Record real user-typed searches in Medical Library so Back/Forward can revisit them.
+    document.addEventListener("keydown", (ev) => {
+      if (!ev.isTrusted || ev.key !== "Enter" || !isLibraryContext()) return;
+      const target = ev.target;
+      if (!target || target.nodeType !== 1 || target.tagName !== "INPUT") return;
+      const autoId = target.getAttribute("automationid") || "";
+      const placeholder = (target.getAttribute("placeholder") || "").toLowerCase();
+      if (autoId !== "txt-articles-articlessearch-search-text" && !placeholder.includes("search medical library")) {
+        return;
+      }
+      const term = String(target.value || "").replace(/\s+/g, " ").trim();
+      if (term.length < 2 || term.length > 100) return;
+      const prev = STATE.userSearches[STATE.userSearches.length - 1];
+      if (!prev || prev.toLowerCase() !== term.toLowerCase()) {
+        STATE.userSearches.push(term);
+        if (STATE.userSearches.length > 30) STATE.userSearches.shift();
+      }
+    }, true);
 
     // Automatically expand FIGURES / TABLES via UWorld's native button when clicking an inline figure/table link!
     document.addEventListener("click", (ev) => {
