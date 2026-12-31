@@ -7,22 +7,18 @@ from pathlib import Path
 from typing import Callable
 
 from aqt.qt import (
+    QAbstractButton,
     QAction,
     QApplication,
-    QColor,
     QDockWidget,
+    QEvent,
     QHBoxLayout,
-    QIcon,
     QInputDialog,
     QLabel,
     QLineEdit,
     QMenu,
-    QPainter,
-    QPen,
-    QPixmap,
     QProgressBar,
     QPushButton,
-    QRectF,
     QSize,
     Qt,
     QTextBrowser,
@@ -34,6 +30,7 @@ from aqt.qt import (
 )
 from aqt.utils import openLink, tooltip
 
+from ..core.ai_search import menu_label
 from ..core.credential_store import load_credentials
 from ..core.qid_parser import build_anki_qid_search, parse_qid_input
 from ..core.session_tracker import (
@@ -79,6 +76,7 @@ from ..core.uworld_scripts import (
 )
 from .create_test_dialog import CreateTestDialog
 from .find_cards_dialog import FindCardsDialog
+from ..core.text_scale import normalize_scale, scale_fonts
 from .theme import build_sidebar_qss, get_tokens
 
 # Import QtWebEngine gracefully (supports both PyQt6 and PyQt5 Anki builds).
@@ -129,34 +127,6 @@ def _enable_web_setting(settings_obj: object, attr_name: str, value: bool) -> No
             pass
 
 
-def _make_sidebar_toggle_icon(color_hex: str) -> QIcon:
-    """Paint a crisp Safari-style sidebar toggle icon matching the active theme."""
-    pix = QPixmap(36, 36)
-    pix.setDevicePixelRatio(2.0)
-    pix.fill(Qt.GlobalColor.transparent)
-    painter = QPainter(pix)
-    try:
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        fg = QColor(color_hex)
-        fill = QColor(fg)
-        fill.setAlpha(46)
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(fill)
-        painter.drawRoundedRect(QRectF(2.0, 3.0, 5.5, 12.0), 1.5, 1.5)
-
-        pen = QPen(fg, 1.45)
-        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-        painter.setPen(pen)
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.drawRoundedRect(QRectF(1.75, 2.75, 14.5, 12.5), 2.6, 2.6)
-        painter.drawLine(7, 3, 7, 15)
-        painter.drawLine(4, 6, 5, 6)
-        painter.drawLine(4, 9, 5, 9)
-    finally:
-        painter.end()
-    return QIcon(pix)
-
-
 def _make_pill_group(parent: QWidget) -> tuple[QWidget, QHBoxLayout]:
     group = QWidget(parent)
     group.setObjectName("uwlib_pill_group")
@@ -164,6 +134,62 @@ def _make_pill_group(parent: QWidget) -> tuple[QWidget, QHBoxLayout]:
     layout.setContentsMargins(2, 2, 2, 2)
     layout.setSpacing(1)
     return group, layout
+
+
+class _FitBar(QWidget):
+    """One-line bar that hides its least important items instead of wrapping or widening the pane."""
+
+    def __init__(self, parent: QWidget, name: str) -> None:
+        super().__init__(parent)
+        self.setObjectName(name)
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.row = QHBoxLayout(self)
+        self._items: list[tuple[QWidget, Callable[[], int]]] = []
+        self._unwanted: set[QWidget] = set()
+
+    def set_items(self, items: list[tuple[QWidget, Callable[[], int] | None]]) -> None:
+        """List the items, most important first, each with a way to measure it if it isn't its size hint."""
+        self._items = [(widget, measure or self._measure(widget)) for widget, measure in items]
+        for button in self.findChildren(QAbstractButton):
+            # Otherwise macOS spaces buttons by a smaller outline than they draw, so they can overlap.
+            button.setAttribute(Qt.WidgetAttribute.WA_LayoutUsesWidgetRect, True)
+        self._unwanted = set()
+        self.fit()
+
+    @staticmethod
+    def _measure(widget: QWidget) -> Callable[[], int]:
+        return lambda: widget.sizeHint().width()
+
+    def set_wanted(self, widget: QWidget, wanted: bool) -> None:
+        """Say whether an item applies right now. It still shows only if there's room."""
+        (self._unwanted.discard if wanted else self._unwanted.add)(widget)
+        self.fit()
+
+    def fit(self) -> None:
+        margins = self.row.contentsMargins()
+        room = self.width() - margins.left() - margins.right()
+        for widget, measure in self._items:
+            show = widget not in self._unwanted
+            if show:
+                widget.ensurePolished()
+                needed = measure() + self.row.spacing()
+                show = needed <= room + self.row.spacing()
+                if show:
+                    room -= needed
+            if widget.isHidden() == show:
+                widget.setVisible(show)
+
+    def minimumSizeHint(self) -> QSize:  # type: ignore[override]
+        return QSize(0, super().minimumSizeHint().height())
+
+    def resizeEvent(self, event) -> None:  # type: ignore[override]
+        super().resizeEvent(event)
+        self.fit()
+
+    def event(self, event) -> bool:  # type: ignore[override]
+        if event.type() == QEvent.Type.LayoutRequest:
+            self.fit()  # A label changed length, for example "Find Cards #15864".
+        return super().event(event)
 
 
 class _SafeWebEnginePage(QWebEnginePage if _WEBENGINE_AVAILABLE else object):  # type: ignore[misc]
@@ -192,6 +218,26 @@ class _SafeWebEnginePage(QWebEnginePage if _WEBENGINE_AVAILABLE else object):  #
             self._on_auth_hint(f"UWorld auth rejected ({status}) — try Settings → Advanced → Clear Cookies & Cache.")
 
 
+class _UWorldWebEngineView(QWebEngineView if _WEBENGINE_AVAILABLE else object):  # type: ignore[misc]
+    """WebEngine view that adds Ask Gemini to the right-click menu when text is selected."""
+
+    def __init__(self, parent: QWidget, on_ask_ai: Callable[[str], None] | None = None) -> None:
+        super().__init__(parent)
+        self._on_ask_ai = on_ask_ai
+
+    def contextMenuEvent(self, event) -> None:  # type: ignore[override]
+        menu = self.createStandardContextMenu()
+        selected = (self.selectedText() or "").strip()
+        if selected and self._on_ask_ai is not None:
+            ask_action = QAction(menu_label(selected), menu)
+            ask_action.triggered.connect(lambda _checked=False: self._on_ask_ai(selected))
+            first_action = menu.actions()[0] if menu.actions() else None
+            menu.insertAction(first_action, ask_action)
+            menu.insertSeparator(first_action)
+        menu.exec(event.globalPos())
+        menu.deleteLater()
+
+
 class UWorldBrowserDock(QDockWidget):
     """Modern, full-height UHub browser docked seamlessly inside Anki."""
 
@@ -209,6 +255,9 @@ class UWorldBrowserDock(QDockWidget):
         on_create_test_url_pinned: Callable[[str, str], None] | None = None,
         on_open_browser_search: Callable[[str], None] | None = None,
         on_count_cards: Callable[[str], int | None] | None = None,
+        on_ask_ai: Callable[[str], None] | None = None,
+        on_toggle_chat: Callable[[], None] | None = None,
+        on_tools_toggled: Callable[[bool], None] | None = None,
         on_open_convert_set: Callable[..., None] | None = None,
         on_save_create_test_defaults: Callable[[dict[str, object]], None] | None = None,
         tracker: MissedSessionTracker | None = None,
@@ -231,6 +280,11 @@ class UWorldBrowserDock(QDockWidget):
         self._on_create_test_url_pinned = on_create_test_url_pinned
         self._on_open_browser_search = on_open_browser_search
         self._on_count_cards = on_count_cards
+        self._on_ask_ai = on_ask_ai
+        self._on_toggle_chat = on_toggle_chat
+        self._chat_open = False
+        self._ai_btn: QPushButton | None = None
+        self._on_tools_toggled = on_tools_toggled
         self._on_open_convert_set = on_open_convert_set
         self._on_save_create_test_defaults = on_save_create_test_defaults
         self._tracker = tracker if tracker is not None else MissedSessionTracker()
@@ -269,6 +323,7 @@ class UWorldBrowserDock(QDockWidget):
         self._zoom_factor = _clamp_zoom(float(get_config().get("browser_zoom", 0.75)))
         self._pre_full_zoom = self._zoom_factor
         self._width_ratio = float(get_config().get("dock_width_ratio", 0.55))
+        self._dragged_ratio: float | None = None
         self._pre_full_ratio = self._width_ratio
         self._empty_title_bar = QWidget(self)
         self._tokens = get_tokens(parent)
@@ -287,100 +342,83 @@ class UWorldBrowserDock(QDockWidget):
         root_layout.setContentsMargins(0, 0, 0, 0)
         root_layout.setSpacing(0)
 
-        # 1. Sleek single-row toolbar with grouped pills
-        toolbar_bar = QWidget(self._root)
-        toolbar_bar.setObjectName("uwlib_toolbar_bar")
-        toolbar = QHBoxLayout(toolbar_bar)
-        toolbar.setContentsMargins(8, 7, 8, 7)
+        # 1. Top bar: only the core controls. Everything else is in the tools row and the ⋯ menu.
+        self._top_bar = _FitBar(self._root, "uwlib_toolbar_bar")
+        toolbar = self._top_bar.row
+        toolbar.setContentsMargins(8, 3, 8, 3)
         toolbar.setSpacing(6)
 
-        # Grouped Navigation Pill
-        nav_group, nav_row = _make_pill_group(toolbar_bar)
+        nav_group, nav_row = _make_pill_group(self._top_bar)
         self._back_btn = self._icon_btn("‹", "Back", self._go_back, nav_group)
         self._fwd_btn = self._icon_btn("›", "Forward", self._go_forward, nav_group)
         self._refresh_btn = self._icon_btn("↻", "Reload page", self._reload_page, nav_group)
-        self._home_btn = self._icon_btn("⌂", "UWorld Home", self.go_home, nav_group)
-        for btn in (self._back_btn, self._fwd_btn, self._refresh_btn, self._home_btn):
+        for btn in (self._back_btn, self._fwd_btn, self._refresh_btn):
             nav_row.addWidget(btn)
         toolbar.addWidget(nav_group)
 
-        # Rounded Omnibar
-        self._url_bar = QLineEdit(toolbar_bar)
-        self._url_bar.setObjectName("uwlib_url_bar")
-        self._url_bar.setPlaceholderText("Search UWorld or paste URL…")
-        self._url_bar.setClearButtonEnabled(True)
-        self._url_bar.returnPressed.connect(self._on_address_submitted)
-        toolbar.addWidget(self._url_bar, stretch=1)
+        # Current card's QIDs. Hidden when it has none.
+        self._qid_btn = QPushButton(self._top_bar)
+        self._qid_btn.setObjectName("uwlib_qid_btn")
+        self._qid_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._qid_btn.clicked.connect(self._copy_qids)
+        toolbar.addWidget(self._qid_btn)
+        toolbar.addStretch(1)
 
-        # Segmented Width Switcher Pill
-        width_group, width_row = _make_pill_group(toolbar_bar)
-        self._width_50_btn = QToolButton(width_group)
-        self._width_50_btn.setText("50%")
-        self._width_50_btn.setProperty("class", "uwlib_seg_btn")
-        self._width_50_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._width_50_btn.setToolTip("Set pane width to 50% of Anki")
-        self._width_50_btn.clicked.connect(lambda: self.set_dock_ratio(0.50, persist=True))
-        width_row.addWidget(self._width_50_btn)
+        if self._on_toggle_chat is not None:
+            self._ai_btn = QPushButton("AI", self._top_bar)
+            self._ai_btn.setProperty("class", "uwlib_chip")
+            self._ai_btn.setCheckable(True)
+            self._ai_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            self._ai_btn.setToolTip("Show or hide the AI chat pane")
+            self._ai_btn.clicked.connect(lambda _checked=False: self._on_toggle_chat())
+            toolbar.addWidget(self._ai_btn)
 
-        self._width_65_btn = QToolButton(width_group)
-        self._width_65_btn.setText("65%")
-        self._width_65_btn.setProperty("class", "uwlib_seg_btn")
-        self._width_65_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._width_65_btn.setToolTip("Expand pane width to 65% of Anki")
-        self._width_65_btn.clicked.connect(lambda: self.set_dock_ratio(0.65, persist=True))
-        width_row.addWidget(self._width_65_btn)
-
-        self._width_full_btn = QToolButton(width_group)
-        self._width_full_btn.setText("Full")
-        self._width_full_btn.setProperty("class", "uwlib_seg_btn")
-        self._width_full_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._width_full_btn.setToolTip("Expand UHub full-screen for QBank blocks")
-        self._width_full_btn.clicked.connect(self.toggle_full_mode)
-        width_row.addWidget(self._width_full_btn)
-        toolbar.addWidget(width_group)
-
-        # Compact Zoom Pill
-        zoom_group, zoom_row = _make_pill_group(toolbar_bar)
-        self._zoom_out_btn = self._icon_btn(
-            "−", "Zoom out", lambda: self.set_zoom(self._zoom_factor - 0.1, persist=not self._is_full_mode), zoom_group
+        size_group, size_row = _make_pill_group(self._top_bar)
+        presets = QWidget(size_group)  # Dropped first in a narrow pane. Full always stays.
+        preset_row = QHBoxLayout(presets)
+        preset_row.setContentsMargins(0, 0, 0, 0)
+        preset_row.setSpacing(1)
+        self._width_50_btn = self._seg_btn(
+            "50%", "Set pane width to 50% of Anki", lambda: self.set_dock_ratio(0.50, persist=True), presets
         )
-        self._zoom_label = QLabel(f"{int(round(self._zoom_factor * 100))}%", zoom_group)
-        self._zoom_label.setObjectName("uwlib_zoom_label")
-        self._zoom_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._zoom_in_btn = self._icon_btn(
-            "+", "Zoom in", lambda: self.set_zoom(self._zoom_factor + 0.1, persist=not self._is_full_mode), zoom_group
+        self._width_65_btn = self._seg_btn(
+            "65%", "Expand pane width to 65% of Anki", lambda: self.set_dock_ratio(0.65, persist=True), presets
         )
-        zoom_row.addWidget(self._zoom_out_btn)
-        zoom_row.addWidget(self._zoom_label)
-        zoom_row.addWidget(self._zoom_in_btn)
-        toolbar.addWidget(zoom_group)
+        preset_row.addWidget(self._width_50_btn)
+        preset_row.addWidget(self._width_65_btn)
+        size_row.addWidget(presets)
+        self._width_full_btn = self._seg_btn(
+            "Full", "Expand UHub full-screen for QBank blocks", self.toggle_full_mode, size_group
+        )
+        size_row.addWidget(self._width_full_btn)
+        toolbar.addWidget(size_group)
 
-        # Clean Utility Actions Pill (compact: Toggle Sidebars + More menu + Close)
-        util_group, util_row = _make_pill_group(toolbar_bar)
-        self._toggle_sidebars_btn = QToolButton(util_group)
-        self._toggle_sidebars_btn.setProperty("class", "uwlib_icon_btn")
-        self._toggle_sidebars_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._toggle_sidebars_btn.setToolTip(
-            "Toggle UWorld sidebars (close/open navigation menu & library panels)"
-        )
-        self._toggle_sidebars_btn.setIconSize(QSize(15, 15))
-        self._toggle_sidebars_btn.setIcon(_make_sidebar_toggle_icon(self._tokens.text))
-        self._toggle_sidebars_btn.clicked.connect(self._on_toggle_sidebars_clicked)
-        self._more_btn = self._icon_btn(
-            "⋯", "More actions (sidebars, pin page, browser, settings)", self._show_more_menu, util_group
-        )
+        util_group, util_row = _make_pill_group(self._top_bar)
+        self._tools_btn = self._icon_btn("▾", "", lambda: self.set_tools_open(self._tools_bar.isHidden()), util_group)
+        self._more_btn = self._icon_btn("⋯", "All tools and settings", self._show_more_menu, util_group)
         self._close_btn = QToolButton(util_group)
         self._close_btn.setText("×")
         self._close_btn.setProperty("class", "uwlib_close_btn")
         self._close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._close_btn.setToolTip("Hide UHub (Ctrl+Shift+U)")
         self._close_btn.clicked.connect(self.hide)
-        util_row.addWidget(self._toggle_sidebars_btn)
-        util_row.addWidget(self._more_btn)
-        util_row.addWidget(self._close_btn)
+        for btn in (self._tools_btn, self._more_btn, self._close_btn):
+            util_row.addWidget(btn)
         toolbar.addWidget(util_group)
 
-        root_layout.addWidget(toolbar_bar)
+        always: list[QWidget] = [util_group, nav_group]
+        if self._ai_btn is not None:
+            always.append(self._ai_btn)
+        self._top_bar.set_items(
+            [(widget, None) for widget in always]
+            + [
+                (size_group, lambda: self._width_full_btn.sizeHint().width() + 4),
+                (presets, None),
+                (self._qid_btn, None),
+            ]
+        )
+        self._show_card_qids()
+        root_layout.addWidget(self._top_bar)
 
         # 2. Gradient hairline progress bar
         self._progress = QProgressBar(self._root)
@@ -391,36 +429,29 @@ class UWorldBrowserDock(QDockWidget):
         self._progress.hide()
         root_layout.addWidget(self._progress)
 
-        # 3. Slim Bookmark Chip Strip
-        bookmark_bar = QWidget(self._root)
-        bookmark_bar.setObjectName("uwlib_bookmark_bar")
-        self._bookmarks_row = QHBoxLayout(bookmark_bar)
-        self._bookmarks_row.setContentsMargins(10, 5, 10, 5)
-        self._bookmarks_row.setSpacing(6)
-        root_layout.addWidget(bookmark_bar)
-        self.refresh_bookmarks()
+        # 3. Tools row, closed until asked for. What doesn't fit is still in the ⋯ menu.
+        self._tools_bar = _FitBar(self._root, "uwlib_bookmark_bar")
+        self._tools_bar.row.setContentsMargins(8, 3, 8, 3)
+        self._tools_bar.row.setSpacing(6)
 
-        # 4. Fixed-height Active Card QID Strip (never shifts the UWorld viewport when flipping cards)
-        self._qid_bar = QWidget(self._root)
-        self._qid_bar.setObjectName("uwlib_qid_bar")
-        self._qid_bar.setFixedHeight(28)
-        qid_layout = QHBoxLayout(self._qid_bar)
-        qid_layout.setContentsMargins(12, 0, 10, 0)
-        qid_layout.setSpacing(8)
-        self._qid_label = QLabel(self._qid_bar)
-        self._qid_label.setObjectName("uwlib_qid_label")
-        self._qid_label.setWordWrap(False)
-        qid_layout.addWidget(self._qid_label, stretch=1)
-        self._copy_qid_btn = QPushButton("Copy QID", self._qid_bar)
-        self._copy_qid_btn.setObjectName("uwlib_qid_copy")
-        self._copy_qid_btn.setFixedHeight(20)
-        self._copy_qid_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._copy_qid_btn.clicked.connect(self._copy_qids)
-        qid_layout.addWidget(self._copy_qid_btn)
-        self._qid_label.setText("Card QIDs  —")
-        self._copy_qid_btn.setEnabled(False)
-        self._qid_bar.setVisible(bool(self._get_config().get("show_qid_badges", True)))
-        root_layout.addWidget(self._qid_bar)
+        self._url_bar = QLineEdit(self._tools_bar)
+        self._url_bar.setObjectName("uwlib_url_bar")
+        self._url_bar.setPlaceholderText("Search UWorld or paste URL…")
+        self._url_bar.setClearButtonEnabled(True)
+        self._url_bar.setMinimumWidth(130)
+        self._url_bar.returnPressed.connect(self._on_address_submitted)
+
+        self._zoom_group, zoom_row = _make_pill_group(self._tools_bar)
+        self._zoom_label = QLabel(f"{int(round(self._zoom_factor * 100))}%", self._zoom_group)
+        self._zoom_label.setObjectName("uwlib_zoom_label")
+        self._zoom_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        zoom_row.addWidget(self._icon_btn("−", "Zoom out", lambda: self._zoom_by(-0.1), self._zoom_group))
+        zoom_row.addWidget(self._zoom_label)
+        zoom_row.addWidget(self._icon_btn("+", "Zoom in", lambda: self._zoom_by(0.1), self._zoom_group))
+
+        self.refresh_bookmarks()
+        root_layout.addWidget(self._tools_bar)
+        self.set_tools_open(bool(self._get_config().get("uhub_tools_open", False)), save=False)
 
         # 5. Full-height embedded browser view
         if _WEBENGINE_AVAILABLE:
@@ -442,7 +473,7 @@ class UWorldBrowserDock(QDockWidget):
             # Configure profile UA, scripts, and flags ONCE before creating the page/view.
             self._apply_profile_settings()
 
-            self._web_view = QWebEngineView(self._root)
+            self._web_view = _UWorldWebEngineView(self._root, on_ask_ai=self._on_ask_ai)
             page = _SafeWebEnginePage(
                 self._profile,
                 self._web_view,
@@ -511,17 +542,37 @@ class UWorldBrowserDock(QDockWidget):
         btn.clicked.connect(callback)
         return btn
 
+    def _seg_btn(self, label: str, tip: str, callback: Callable[[], None], parent: QWidget) -> QToolButton:
+        btn = self._icon_btn(label, tip, callback, parent)
+        btn.setProperty("class", "uwlib_seg_btn")
+        return btn
+
+    def set_tools_open(self, is_open: bool, save: bool = True) -> None:
+        """Show or hide the tools row, remembering the choice."""
+        self._tools_bar.setVisible(is_open)
+        self._tools_btn.setText("▴" if is_open else "▾")
+        self._tools_btn.setToolTip("Hide the tools row" if is_open else "Show search, Find Cards, Create Test and more")
+        if save and self._on_tools_toggled is not None:
+            self._on_tools_toggled(is_open)
+
+    def _focus_address_bar(self) -> None:
+        self.set_tools_open(True)
+        self._url_bar.setFocus()
+        self._url_bar.selectAll()
+
+    def _zoom_by(self, step: float) -> None:
+        self.set_zoom(self._zoom_factor + step, persist=not self._is_full_mode)
+
     def apply_theme(self) -> None:
-        """Apply cohesive light or dark styling only when the theme actually changes."""
+        """Apply light or dark styling and text size, only when one of them actually changes."""
         new_tokens = get_tokens(self._main_window)
-        if getattr(self, "_applied_is_dark", None) == new_tokens.is_dark:
+        scale = normalize_scale(self._get_config().get("font_scale"))
+        if getattr(self, "_applied_style", None) == (new_tokens.is_dark, scale):
             self._tokens = new_tokens
             return
-        self._applied_is_dark = new_tokens.is_dark
+        self._applied_style = (new_tokens.is_dark, scale)
         self._tokens = new_tokens
-        self._root.setStyleSheet(build_sidebar_qss(self._tokens))
-        if hasattr(self, "_toggle_sidebars_btn"):
-            self._toggle_sidebars_btn.setIcon(_make_sidebar_toggle_icon(self._tokens.text))
+        self._root.setStyleSheet(scale_fonts(build_sidebar_qss(self._tokens), scale))
         self._update_width_pills()
 
     def _set_status(self, message: str, state: str = "ok") -> None:
@@ -588,8 +639,7 @@ class UWorldBrowserDock(QDockWidget):
             else:
                 self._set_status("Full-screen mode — click Exit (or 50% / 65%) to return to Anki.", "ok")
         else:
-            self._is_full_mode = False
-            self.set_dock_ratio(self._pre_full_ratio, persist=False)
+            self.set_dock_ratio(self._pre_full_ratio, persist=False)  # Also restores the zoom.
 
     # ------------------------------------------------------------------
     # Public API
@@ -598,10 +648,7 @@ class UWorldBrowserDock(QDockWidget):
         """Apply changed theme, User-Agent, zoom, and scripts without re-flashing QtWebEngine."""
         self.apply_theme()
         self._apply_profile_settings()
-        cfg = self._get_config()
-        show_qids = bool(cfg.get("show_qid_badges", True))
-        if hasattr(self, "_qid_bar") and self._qid_bar.isVisible() != show_qids:
-            self._qid_bar.setVisible(show_qids)
+        self._show_card_qids()
 
     def _apply_profile_settings(self) -> None:
         cfg = self._get_config()
@@ -880,37 +927,45 @@ class UWorldBrowserDock(QDockWidget):
         if persist and self._on_zoom_changed is not None:
             self._on_zoom_changed(self._zoom_factor)
 
+    def set_chat_open(self, is_open: bool) -> None:
+        """Show on the AI button whether the chat pane is open."""
+        self._chat_open = is_open
+        if self._ai_btn is not None:
+            self._ai_btn.setChecked(is_open)
+
+    def _saved_pages(self) -> list[dict[str, str]]:
+        """Return bookmarks other than UWorld Home, which has its own menu item."""
+        bookmarks = parse_bookmarks(self._get_config().get("bookmarks", []))
+        return [bm for bm in bookmarks if bm["label"].strip().lower() != "uworld home"]
+
     def refresh_bookmarks(self) -> None:
         """Rebuild the sleek, context-aware study action bar without overflowing narrow panes."""
-        while self._bookmarks_row.count():
-            item = self._bookmarks_row.takeAt(0)
-            widget = item.widget()
-            if widget is not None:
+        row = self._tools_bar.row
+        keep = (self._url_bar, self._zoom_group)
+        while row.count():
+            widget = row.takeAt(0).widget()
+            if widget is not None and widget not in keep:
+                widget.hide()
                 widget.deleteLater()
+        row.addWidget(self._url_bar, stretch=1)
 
-        cfg = self._get_config()
-        bookmarks = parse_bookmarks(cfg.get("bookmarks", []))
+        bookmarks = self._saved_pages()
         has_pinned_library = any(
-            "library" in bm["label"].lower() or is_live_library_url(bm["url"])
-            for bm in bookmarks
+            "library" in bm["label"].lower() or is_live_library_url(bm["url"]) for bm in bookmarks
         )
-        # Skip redundant "UWorld Home" chip since the ⌂ Home button is already in the toolbar.
-        non_home_bookmarks = [
-            bm for bm in bookmarks if bm["label"].strip().lower() != "uworld home"
-        ]
-        for bm in non_home_bookmarks[:3]:
+        chips: list[QWidget] = []
+        for bm in bookmarks[:3]:
             label = bm["label"]
             url = bm["url"]
-            btn = QPushButton(label)
+            btn = QPushButton(label.replace("&", "&&"))
             btn.setProperty("class", "uwlib_chip")
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.setToolTip(url)
             btn.clicked.connect(
                 lambda _checked=False, lbl=label, target=url: self._on_bookmark_clicked(lbl, target)
             )
-            self._bookmarks_row.addWidget(btn)
-
-        self._bookmarks_row.addStretch(1)
+            row.addWidget(btn)
+            chips.append(btn)
 
         # Context-aware Figures toggle (visible on Medical Library pages only)
         self._figures_btn = QPushButton("Figures")
@@ -920,8 +975,8 @@ class UWorldBrowserDock(QDockWidget):
             "Show or hide UWorld's right FIGURES / TABLES panel"
         )
         self._figures_btn.clicked.connect(self.toggle_figures_panel)
-        self._bookmarks_row.addWidget(self._figures_btn)
-        self._update_figures_btn_label(bool(cfg.get("auto_hide_figures_panel", True)))
+        row.addWidget(self._figures_btn)
+        self._update_figures_btn_label(bool(self._get_config().get("auto_hide_figures_panel", True)))
 
         # Unified Find Cards split pill ([Find Cards] [▾])
         fc_group = QWidget(self._root)
@@ -946,7 +1001,7 @@ class UWorldBrowserDock(QDockWidget):
         self._find_cards_menu_btn.setToolTip("Search current question, whole block, or paste QIDs")
         self._find_cards_menu_btn.clicked.connect(self._show_find_cards_menu)
         fc_row.addWidget(self._find_cards_menu_btn)
-        self._bookmarks_row.addWidget(fc_group)
+        row.addWidget(fc_group)
         self._update_find_cards_btn_label()
 
         # Primary CTA: Create Test from missed cards
@@ -957,7 +1012,7 @@ class UWorldBrowserDock(QDockWidget):
             "Create a Step 1, Step 2, or Step 3 UWorld test from cards you missed this session"
         )
         self._create_test_btn.clicked.connect(self._show_create_test_menu)
-        self._bookmarks_row.addWidget(self._create_test_btn)
+        row.addWidget(self._create_test_btn)
 
         # Show "Pin Medical Library" prominently until pinned (always accessible in ⋯ menu too).
         self._pin_library_btn = QPushButton("Pin Medical Library")
@@ -967,49 +1022,96 @@ class UWorldBrowserDock(QDockWidget):
             "Pin the current Medical Library page for quick access in future sessions"
         )
         self._pin_library_btn.clicked.connect(self._save_current_bookmark)
-        self._pin_library_btn.setVisible(not has_pinned_library)
-        self._bookmarks_row.addWidget(self._pin_library_btn)
+        row.addWidget(self._pin_library_btn)
+        row.addWidget(self._zoom_group)
+
+        self._tools_bar.set_items(
+            [(self._url_bar, lambda: self._url_bar.minimumWidth())]
+            + [
+                (widget, None)
+                for widget in (
+                    self._create_test_btn, fc_group, self._figures_btn,
+                    *chips, self._pin_library_btn, self._zoom_group,
+                )
+            ]
+        )
+        self._tools_bar.set_wanted(self._pin_library_btn, not has_pinned_library)
 
         self._sync_context_controls()
         self.refresh_missed_counts()
 
-    def _sync_context_controls(self) -> None:
-        """Show Medical Library controls only when relevant to the current page."""
+    def _is_library_page(self) -> bool:
+        """Return whether the current page has figures to toggle."""
         url_str = ""
         if self._web_view is not None and not self._web_view.url().isEmpty():
             url_str = self._web_view.url().toString()
-        in_library = is_live_library_url(url_str)
-        if hasattr(self, "_figures_btn"):
-            self._figures_btn.setVisible(in_library)
+        return is_live_library_url(url_str)
 
-    def _show_more_menu(self) -> None:
-        """Compact Arc-style utility menu for secondary actions."""
+    def _sync_context_controls(self) -> None:
+        """Show Medical Library controls only when relevant to the current page."""
+        self._tools_bar.set_wanted(self._figures_btn, self._is_library_page())
+
+    def _build_more_menu(self) -> QMenu:
+        """Every secondary action, whether or not its button fits in the tools row."""
         menu = QMenu(self)
         menu.setObjectName("uwlib_create_test_menu")
 
-        collapse_action = QAction("◧  Close Left & Right Side Menus", menu)
-        collapse_action.setToolTip(
-            "Manually close UWorld's left navigation menus and right Figures/Tables panel"
-        )
-        collapse_action.triggered.connect(self.collapse_uworld_sidebars)
-        menu.addAction(collapse_action)
+        def _add(target: QMenu, label: str, callback: Callable[[], object], checked: bool | None = None) -> None:
+            action = QAction(label, target)
+            if checked is not None:
+                action.setCheckable(True)
+                action.setChecked(checked)
+            action.triggered.connect(lambda _checked=False: callback())
+            target.addAction(action)
 
-        pin_action = QAction("Pin Medical Library", menu)
-        pin_action.triggered.connect(self._save_current_bookmark)
-        menu.addAction(pin_action)
+        def _submenu(label: str) -> QMenu:
+            sub = menu.addMenu(label)
+            sub.setObjectName("uwlib_create_test_menu")
+            return sub
 
-        ext_action = QAction("↗  Open in Default Browser", menu)
-        ext_action.triggered.connect(self._open_current_external)
-        menu.addAction(ext_action)
+        if self._current_qids:
+            count = len(self._current_qids)
+            _add(menu, f"Copy QID #{self._current_qids[0]}" if count == 1 else f"Copy {count} QIDs", self._copy_qids)
+        self._fill_find_cards_menu(_submenu(self._find_cards_btn.text()))
+        self._fill_create_test_menu(_submenu(self._create_test_btn.text().removesuffix(" ▾")))
+        if self._is_library_page():
+            _add(menu, self._figures_btn.text(), self.toggle_figures_panel)
 
         menu.addSeparator()
-        settings_action = QAction("⚙  Settings & Saved Login…", menu)
-        settings_action.triggered.connect(self._on_open_settings)
-        menu.addAction(settings_action)
+        _add(menu, "Search or Enter URL…", self._focus_address_bar)
+        _add(menu, "UWorld Home", self.go_home)
+        for bm in self._saved_pages():
+            label, url = bm["label"], bm["url"]
+            _add(menu, label.replace("&", "&&"), lambda lbl=label, target=url: self._on_bookmark_clicked(lbl, target))
+        _add(menu, "Pin Medical Library", self._save_current_bookmark)
+        _add(menu, "Open in Default Browser", self._open_current_external)
 
-        pos = self._more_btn.mapToGlobal(self._more_btn.rect().bottomRight())
+        menu.addSeparator()
+        size = _submenu("Pane Size")
+        _add(size, "50%", lambda: self.set_dock_ratio(0.50, persist=True))
+        _add(size, "65%", lambda: self.set_dock_ratio(0.65, persist=True))
+        _add(size, "Exit Full Screen" if self._is_full_mode else "Full Screen", self.toggle_full_mode)
+        zoom = _submenu(f"Page Zoom ({self._zoom_label.text()})")
+        _add(zoom, "Zoom In", lambda: self._zoom_by(0.1))
+        _add(zoom, "Zoom Out", lambda: self._zoom_by(-0.1))
+        _add(menu, "Toggle UWorld Side Menu", self._on_toggle_sidebars_clicked)
+        _add(menu, "Close Left && Right Side Menus", self.collapse_uworld_sidebars)
+
+        menu.addSeparator()
+        tools_open = not self._tools_bar.isHidden()
+        _add(menu, "Show Tools Row", lambda: self.set_tools_open(not tools_open), checked=tools_open)
+        _add(menu, "Settings && Saved Login…", self._on_open_settings)
+        return menu
+
+    def _show_more_menu(self) -> None:
+        self._popup_menu(self._build_more_menu(), self._more_btn)
+
+    def _popup_menu(self, menu: QMenu, button: QWidget) -> None:
+        """Open a menu under a button, lined up with its right edge."""
+        pos = button.mapToGlobal(button.rect().bottomRight())
         pos.setX(pos.x() - menu.sizeHint().width())
         menu.exec(pos)
+        menu.deleteLater()
 
     def _update_find_cards_btn_label(self) -> None:
         if not hasattr(self, "_find_cards_btn"):
@@ -1036,6 +1138,10 @@ class UWorldBrowserDock(QDockWidget):
     def _show_find_cards_menu(self) -> None:
         menu = QMenu(self)
         menu.setObjectName("uwlib_create_test_menu")
+        self._fill_find_cards_menu(menu)
+        self._popup_menu(menu, self._find_cards_menu_btn)
+
+    def _fill_find_cards_menu(self, menu: QMenu) -> None:
 
         if self._live_test_qid:
             cur_action = QAction(f"★ Find Cards for #{self._live_test_qid} (current question)", menu)
@@ -1074,10 +1180,6 @@ class UWorldBrowserDock(QDockWidget):
             clear_action = QAction("Clear Visited / Detected QIDs", menu)
             clear_action.triggered.connect(self._clear_visited_test_qids)
             menu.addAction(clear_action)
-
-        pos = self._find_cards_menu_btn.mapToGlobal(self._find_cards_menu_btn.rect().bottomRight())
-        pos.setX(pos.x() - menu.sizeHint().width())
-        menu.exec(pos)
 
     def _clear_visited_test_qids(self) -> None:
         self._visited_test_qids.clear()
@@ -1300,6 +1402,10 @@ class UWorldBrowserDock(QDockWidget):
     def _show_create_test_menu(self) -> None:
         menu = QMenu(self)
         menu.setObjectName("uwlib_create_test_menu")
+        self._fill_create_test_menu(menu)
+        self._popup_menu(menu, self._create_test_btn)
+
+    def _fill_create_test_menu(self, menu: QMenu) -> None:
         counts = self._tracker.counts()
         active_exam = str(self._get_config().get("study_exam", "")).strip().lower()
 
@@ -1364,10 +1470,6 @@ class UWorldBrowserDock(QDockWidget):
         clear_action.setEnabled(self._tracker.total_step_count() > 0)
         clear_action.triggered.connect(self._clear_missed_session)
         menu.addAction(clear_action)
-
-        pos = self._create_test_btn.mapToGlobal(self._create_test_btn.rect().bottomRight())
-        pos.setX(pos.x() - menu.sizeHint().width())
-        menu.exec(pos)
 
     def pin_create_test_url(self, step: str) -> None:
         """Save the currently open UWorld page as the Create Test URL for Step 1 / 2 / 3."""
@@ -1654,24 +1756,17 @@ class UWorldBrowserDock(QDockWidget):
 
     def set_card_qids(self, qids: list[str]) -> None:
         self._current_qids = list(qids)
-        cfg = self._get_config()
-        if not cfg.get("show_qid_badges", True):
-            self._qid_bar.hide()
-            return
-        self._qid_bar.show()
-        if not qids:
-            self._qid_label.setText("Card QIDs  —  none on this card")
-            self._qid_label.setToolTip("")
-            self._copy_qid_btn.setEnabled(False)
-            return
-        shown = qids[:4]
-        more = len(qids) - len(shown)
-        formatted = "  ·  ".join(f"#{qid}" for qid in shown)
-        if more > 0:
-            formatted += f"  (+{more} more)"
-        self._qid_label.setText(f"Card QIDs   {formatted}")
-        self._qid_label.setToolTip(", ".join(f"#{q}" for q in qids))
-        self._copy_qid_btn.setEnabled(True)
+        self._show_card_qids()
+
+    def _show_card_qids(self) -> None:
+        """Show the card's first QID and how many more there are. Clicking copies them all."""
+        qids = self._current_qids
+        if qids:
+            more = f" +{len(qids) - 1}" if len(qids) > 1 else ""
+            self._qid_btn.setText(f"#{qids[0]}{more}")
+            self._qid_btn.setToolTip(f"This card's QIDs: {', '.join(f'#{q}' for q in qids)}\nClick to copy")
+        wanted = bool(qids) and bool(self._get_config().get("show_qid_badges", True))
+        self._top_bar.set_wanted(self._qid_btn, wanted)
 
     def lookup_in_uworld(self, text: str) -> None:
         """Copy the selected card text and search UWorld (custom URL template or live search box)."""
@@ -1865,6 +1960,30 @@ class UWorldBrowserDock(QDockWidget):
                 resize_docks([self], [target_w], Qt.Orientation.Horizontal)
             except Exception:
                 pass
+
+    def resizeEvent(self, event) -> None:  # type: ignore[override]
+        super().resizeEvent(event)
+        # Remember the live width, so a dragged divider survives a restart.
+        if self._layout_applied_once and self.isVisible() and not self.isFloating():
+            self._dragged_ratio = self.width() / max(1, self._main_window.width())
+
+    def dragged_width_ratio(self) -> float | None:
+        """Return the last docked width as a share of the window, or None if never docked."""
+        if self._dragged_ratio is None:
+            return None
+        return max(0.35, min(0.75, round(self._dragged_ratio, 2)))
+
+    def apply_saved_width(self, ratio: float) -> None:
+        """Apply a width chosen in Settings without changing a floating or hidden pane."""
+        self._dragged_ratio = None
+        if self.isVisible() and not self.isFloating():
+            self.set_dock_ratio(ratio)
+        else:
+            self._width_ratio = ratio
+
+    def exit_full_mode(self) -> None:
+        if self._is_full_mode:
+            self.set_full_mode(False)
 
     def _sync_chrome_for_state(self) -> None:
         """Hide redundant OS dock title bar when docked or in Full mode."""

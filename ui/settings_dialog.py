@@ -26,12 +26,17 @@ from aqt.qt import (
 )
 from aqt.utils import openLink, showInfo, showWarning
 
+from ..core.ai_search import DEFAULT_GEMINI_MODEL, GEMINI_KEY_URL, GEMINI_MODELS, normalize_model
+from ..core.chat_layouts import CHAT_LAYOUTS, normalize_layout
 from ..core.credential_store import (
     backend_name,
     clear_credentials,
+    clear_gemini_key,
     is_keychain_available,
     load_credentials,
+    load_gemini_key,
     save_credentials,
+    save_gemini_key,
 )
 from ..core.session_tracker import (
     RESET_24H,
@@ -51,6 +56,7 @@ from ..core.url_utils import (
     parse_bookmarks,
     parse_bookmarks_text,
 )
+from ..core.text_scale import DEFAULT_SCALE, MAX_SCALE, MIN_SCALE, SCALE_STEP, normalize_scale
 from .theme import build_settings_qss, fit_all_combos, get_tokens
 
 BUY_ME_A_COFFEE_URL = "https://buymeacoffee.com/sleepblacksheep"
@@ -108,7 +114,7 @@ def _make_tab_page() -> tuple[QWidget, QVBoxLayout]:
 
 
 class SettingsDialog(QDialog):
-    """Clean 5-tab settings window accessible via Tools → UHub or the ⋯ menu."""
+    """Clean 6-tab settings window accessible via Tools → UHub or the ⋯ menu."""
 
     def __init__(
         self,
@@ -193,9 +199,12 @@ class SettingsDialog(QDialog):
         tabs.addTab(self._build_general_tab(), "General")
         tabs.addTab(self._build_create_test_tab(), "Create Test")
         tabs.addTab(self._build_decks_chrome_tab(), "Decks")
+        self._ai_tab = self._build_ai_tab()
+        tabs.addTab(self._ai_tab, "AI")
         tabs.addTab(self._build_account_tab(), "Account")
         tabs.addTab(self._build_advanced_tab(), "Advanced")
         outer.addWidget(tabs, stretch=1)
+        self._tabs = tabs
 
         # Clean footer
         footer = QHBoxLayout()
@@ -273,6 +282,7 @@ class SettingsDialog(QDialog):
         size_row.addWidget(self._browser_zoom)
         size_row.addStretch(1)
         form.addRow("Pane width:", size_row)
+        form.addRow("Text size:", self._build_text_size_row(layout_card))
         layout_box.addLayout(form)
         layout.addWidget(layout_card)
 
@@ -291,6 +301,10 @@ class SettingsDialog(QDialog):
 
         self._auto_search = QCheckBox("Auto-search UWorld when highlighting text on an Anki card")
         self._auto_search.setChecked(bool(self._config.get("auto_search_on_highlight", True)))
+        self._auto_search.setToolTip(
+            "Works while UWorld is in view. If only Ask Gemini is in view, the text goes into its\n"
+            "question box without being sent."
+        )
         auto_box.addWidget(self._auto_search)
 
         self._show_qids = QCheckBox("Show UWorld QID badges parsed from card tags")
@@ -300,6 +314,41 @@ class SettingsDialog(QDialog):
 
         layout.addStretch(1)
         return page
+
+    def _build_text_size_row(self, parent: QWidget) -> QHBoxLayout:
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        self._font_scale_btns: dict[str, QPushButton] = {}
+        self._font_scale_lbl = QLabel(parent)
+        self._font_scale_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._font_scale_lbl.setMinimumWidth(48)
+        for name, label, tip, target in (
+            ("down", "A−", "Smaller text", lambda: self._font_scale - SCALE_STEP),
+            ("up", "A+", "Larger text", lambda: self._font_scale + SCALE_STEP),
+            ("reset", "Reset", "Back to 100%", lambda: DEFAULT_SCALE),
+        ):
+            btn = QPushButton(label, parent)
+            btn.setToolTip(tip)
+            btn.setAutoDefault(False)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.clicked.connect(lambda _checked=False, value=target: self._set_font_scale(value()))
+            self._font_scale_btns[name] = btn
+            row.addWidget(btn)
+            if name == "down":
+                row.addWidget(self._font_scale_lbl)
+        hint = QLabel("UHub's buttons and the Gemini pane", parent)
+        hint.setProperty("class", "uwlib_helper")
+        row.addWidget(hint)
+        row.addStretch(1)
+        self._set_font_scale(self._config.get("font_scale"))
+        return row
+
+    def _set_font_scale(self, value: object) -> None:
+        self._font_scale = normalize_scale(value)
+        self._font_scale_lbl.setText(f"{round(self._font_scale * 100)}%")
+        self._font_scale_btns["down"].setEnabled(self._font_scale > MIN_SCALE)
+        self._font_scale_btns["up"].setEnabled(self._font_scale < MAX_SCALE)
+        self._font_scale_btns["reset"].setEnabled(self._font_scale != DEFAULT_SCALE)
 
     # ------------------------------------------------------------------
     # Tab 2: Create Test (Custom UWorld Exam Defaults + Time Windows)
@@ -530,7 +579,100 @@ class SettingsDialog(QDialog):
         return page
 
     # ------------------------------------------------------------------
-    # Tab 4: Account (Encrypted Keychain Login + Pinned Pages)
+    # Tab 4: AI (Gemini key + model)
+    # ------------------------------------------------------------------
+    def _build_ai_tab(self) -> QWidget:
+        page, layout = _make_tab_page()
+        card, box = _make_card(
+            page,
+            "Ask Gemini",
+            "Highlight text on a card or in UWorld, then right-click → Ask Gemini. "
+            f"Your key is stored in {backend_name()}, never in config.json.",
+        )
+        form = QFormLayout()
+        form.setSpacing(8)
+
+        has_key = bool(load_gemini_key())
+        self._gemini_key = QLineEdit()
+        self._gemini_key.setEchoMode(QLineEdit.EchoMode.Password)
+        form.addRow("API key:", self._gemini_key)
+
+        self._gemini_model = QComboBox()
+        for model_id, label in GEMINI_MODELS:
+            self._gemini_model.addItem(label, model_id)
+        current_model = normalize_model(str(self._config.get("gemini_model", DEFAULT_GEMINI_MODEL)))
+        if self._gemini_model.findData(current_model) < 0:
+            # Keep a model that was set by hand in config.json.
+            self._gemini_model.addItem(f"{current_model} (custom)", current_model)
+        self._gemini_model.setCurrentIndex(self._gemini_model.findData(current_model))
+        form.addRow("Model:", self._gemini_model)
+
+        self._chat_layout = QComboBox()
+        for name, label, _tip in CHAT_LAYOUTS:
+            self._chat_layout.addItem(label, name)
+        self._initial_chat_layout = normalize_layout(self._config.get("chat_layout"))
+        self._chat_layout.setCurrentIndex(self._chat_layout.findData(self._initial_chat_layout))
+        form.addRow("Layout:", self._chat_layout)
+
+        row = QHBoxLayout()
+        self._gemini_status = QLabel(card)
+        self._gemini_status.setProperty("class", "uwlib_helper")
+        row.addWidget(self._gemini_status, stretch=1)
+        for label, handler in (
+            ("Get a Key…", lambda: openLink(GEMINI_KEY_URL)),
+            ("Save Key", self._save_gemini_key),
+            ("Clear", self._clear_gemini_key),
+        ):
+            btn = QPushButton(label, card)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.clicked.connect(lambda _checked=False, fn=handler: fn())
+            row.addWidget(btn)
+        form.addRow(row)
+        self._show_gemini_key_state(has_key)
+        box.addLayout(form)
+
+        privacy = QLabel(
+            "Only your Ask Gemini conversation is sent to Google, and nothing is sent until you press Ask or + Lecture Note. "
+            "A card you attach includes its text, note type, deck and tags, and its images if you check Images. "
+            "+ Lecture Note also includes the card's text unless Text is unchecked. "
+            "On Google's free tier, it may be used to improve Google's products.",
+            card,
+        )
+        privacy.setProperty("class", "uwlib_helper")
+        privacy.setWordWrap(True)
+        box.addWidget(privacy)
+        layout.addWidget(card)
+        layout.addStretch(1)
+        return page
+
+    def show_ai_tab(self) -> None:
+        self._tabs.setCurrentWidget(self._ai_tab)
+        self._gemini_key.setFocus()
+
+    def _show_gemini_key_state(self, saved: bool) -> None:
+        self._gemini_key.clear()
+        self._gemini_key.setPlaceholderText(
+            "•••••••• (saved — leave blank to keep)" if saved else "Paste your Gemini API key"
+        )
+        self._gemini_status.setText("● Key saved" if saved else "○ No key yet")
+
+    def _save_gemini_key(self) -> bool:
+        ok, msg = save_gemini_key(self._gemini_key.text())
+        if ok:
+            self._show_gemini_key_state(True)
+        else:
+            showWarning(msg)
+        return ok
+
+    def _clear_gemini_key(self) -> None:
+        ok, msg = clear_gemini_key()
+        if ok:
+            self._show_gemini_key_state(False)
+        else:
+            showWarning(msg)
+
+    # ------------------------------------------------------------------
+    # Tab 5: Account (Encrypted Keychain Login + Pinned Pages)
     # ------------------------------------------------------------------
     def _build_account_tab(self) -> QWidget:
         page, layout = _make_tab_page()
@@ -605,7 +747,7 @@ class SettingsDialog(QDialog):
         return page
 
     # ------------------------------------------------------------------
-    # Tab 5: Advanced & Games
+    # Tab 6: Advanced & Games
     # ------------------------------------------------------------------
     def _build_advanced_tab(self) -> QWidget:
         page, layout = _make_tab_page()
@@ -761,6 +903,9 @@ class SettingsDialog(QDialog):
             showWarning(msg)
 
     def _save_and_close(self) -> None:
+        # Don't silently drop a key that was pasted without clicking Save Key.
+        if self._gemini_key.text().strip() and not self._save_gemini_key():
+            return
         updated = dict(self._config)
         updated.update(
             {
@@ -773,9 +918,11 @@ class SettingsDialog(QDialog):
                 "default_layout": str(self._default_layout.currentData() or "docked"),
                 "dock_width_ratio": round(self._width_ratio.value() / 100.0, 2),
                 "browser_zoom": round(self._browser_zoom.value(), 2),
+                "font_scale": self._font_scale,
                 "use_compatible_user_agent": self._use_compat_ua.isChecked(),
                 "custom_user_agent": self._custom_ua.text().strip(),
                 "show_qid_badges": self._show_qids.isChecked(),
+                "gemini_model": str(self._gemini_model.currentData() or DEFAULT_GEMINI_MODEL),
                 "auto_collapse_uworld_sidebars": self._auto_collapse.isChecked(),
                 "auto_hide_figures_panel": self._auto_hide_figures.isChecked(),
                 "auto_search_on_highlight": self._auto_search.isChecked(),
@@ -810,5 +957,8 @@ class SettingsDialog(QDialog):
                 "bookmarks": parse_bookmarks_text(self._bookmarks_edit.toPlainText()),
             }
         )
+        if self._chat_layout.currentData() != self._initial_chat_layout:
+            # Sent separately, so saving never undoes a switch made from the pane meanwhile.
+            updated["chat_layout_choice"] = self._chat_layout.currentData()
         self._on_save(updated)
         self.accept()

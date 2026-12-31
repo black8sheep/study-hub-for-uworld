@@ -165,15 +165,6 @@ def build_sidebar_qss(t: PaletteTokens) -> str:
       color: {t.border_strong};
     }}
 
-    QToolButton.uwlib_game_btn {{
-      background: transparent;
-      border: none;
-      border-radius: 6px;
-      padding: 2px;
-    }}
-    QToolButton.uwlib_game_btn:hover {{
-      background: {t.hover_bg};
-    }}
 
     QToolButton.uwlib_close_btn {{
       background: transparent;
@@ -253,10 +244,15 @@ def build_sidebar_qss(t: PaletteTokens) -> str:
       background: {t.surface_subtle};
       color: {t.text};
       border: 1px solid {t.border};
-      border-radius: 999px;
+      border-radius: 10px;
       padding: 3px 10px;
       font-size: 11px;
       font-weight: 600;
+    }}
+    QPushButton.uwlib_chip:checked {{
+      background: {t.accent_soft};
+      color: {t.accent};
+      border-color: {t.accent};
     }}
     QPushButton.uwlib_chip:hover {{
       background: {t.accent_soft};
@@ -267,14 +263,14 @@ def build_sidebar_qss(t: PaletteTokens) -> str:
     QWidget#uwlib_split_pill {{
       background: {t.surface_subtle};
       border: 1px solid {t.border};
-      border-radius: 999px;
+      border-radius: 10px;
     }}
     QPushButton#uwlib_split_left {{
       background: transparent;
       color: {t.text};
       border: none;
-      border-top-left-radius: 999px;
-      border-bottom-left-radius: 999px;
+      border-top-left-radius: 10px;
+      border-bottom-left-radius: 10px;
       padding: 3px 8px 3px 10px;
       font-size: 11px;
       font-weight: 600;
@@ -288,8 +284,8 @@ def build_sidebar_qss(t: PaletteTokens) -> str:
       color: {t.text_muted};
       border: none;
       border-left: 1px solid {t.border};
-      border-top-right-radius: 999px;
-      border-bottom-right-radius: 999px;
+      border-top-right-radius: 10px;
+      border-bottom-right-radius: 10px;
       padding: 3px 4px;
       font-size: 10px;
       font-weight: 700;
@@ -303,7 +299,7 @@ def build_sidebar_qss(t: PaletteTokens) -> str:
       background: transparent;
       color: {t.accent};
       border: 1px dashed {t.accent};
-      border-radius: 999px;
+      border-radius: 10px;
       padding: 3px 10px;
       font-size: 11px;
       font-weight: 600;
@@ -316,7 +312,7 @@ def build_sidebar_qss(t: PaletteTokens) -> str:
       background: {t.accent};
       color: {t.accent_text};
       border: 1px solid {t.accent};
-      border-radius: 999px;
+      border-radius: 10px;
       padding: 3px 11px;
       font-size: 11px;
       font-weight: 700;
@@ -348,27 +344,17 @@ def build_sidebar_qss(t: PaletteTokens) -> str:
       margin: 4px 8px;
     }}
 
-    QWidget#uwlib_qid_bar {{
-      background: {t.accent_soft};
-      border-bottom: 1px solid {t.border};
-    }}
-    QLabel#uwlib_qid_label {{
+    QPushButton#uwlib_qid_btn {{
+      background: transparent;
       color: {t.accent};
-      font-size: 11px;
-      font-weight: 600;
-    }}
-    QPushButton#uwlib_qid_copy {{
-      background: {t.surface_elevated};
-      color: {t.text};
-      border: 1px solid {t.border};
+      border: none;
       border-radius: 6px;
-      padding: 2px 9px;
+      padding: 3px 7px;
       font-size: 11px;
       font-weight: 600;
     }}
-    QPushButton#uwlib_qid_copy:hover {{
-      border-color: {t.accent};
-      color: {t.accent};
+    QPushButton#uwlib_qid_btn:hover {{
+      background: {t.accent_soft};
     }}
 
     QWidget#uwlib_footer {{
@@ -510,5 +496,171 @@ def build_settings_qss(t: PaletteTokens) -> str:
       background: {t.surface_elevated};
       color: {t.accent};
       border: 1px solid {t.border_strong};
+    }}
+    """
+
+
+def _solid(color: str, base: str) -> str:
+    """Flatten a see-through color, because Qt draws those with ragged rounded corners."""
+    if not color.startswith("rgba("):
+        return color
+    *rgb, alpha = (float(part) for part in color[5:-1].split(","))
+    under = [int(base[i : i + 2], 16) for i in (1, 3, 5)]
+    return "#" + "".join(f"{round(top * alpha + low * (1 - alpha)):02x}" for top, low in zip(rgb, under))
+
+
+def build_dock_tabs_qss(t: PaletteTokens) -> str:
+    """Styles for the UHub / Gemini tabs shown when both share one side."""
+    return f"""
+    QTabBar {{
+      background: {t.surface};
+      border: none;
+      alignment: left;
+    }}
+    QTabBar::tab {{
+      background: transparent;
+      color: {t.text_muted};
+      border: none;
+      border-bottom: 2px solid transparent;
+      border-radius: 0px;
+      margin: 0px;
+      padding: 7px 18px 6px 18px;
+      font-size: 12px;
+      font-weight: 600;
+    }}
+    QTabBar::tab:hover:!selected {{
+      color: {t.text};
+      background: {t.hover_bg};
+    }}
+    QTabBar::tab:selected {{
+      color: {t.accent};
+      background: {t.surface_elevated};
+      border-bottom: 2px solid {t.accent};
+    }}
+    """
+
+
+def build_ai_qss(t: PaletteTokens) -> str:
+    """Extra styles for the Ask Gemini pane, layered on the Settings stylesheet."""
+    line = _solid(t.border, t.surface)
+    strong_line = _solid(t.border_strong, t.surface)
+    return f"""
+    QWidget#uwlib_ai_panel {{
+      background: {t.surface};
+    }}
+    QWidget#uwlib_ai_handle {{
+      background: {t.surface};
+      border-top: 1px solid {strong_line};
+    }}
+    QWidget#uwlib_ai_handle:hover {{
+      background: {t.accent};
+    }}
+    QScrollArea#uwlib_ai_scroll, QWidget#uwlib_ai_messages {{
+      background: transparent;
+      border: none;
+    }}
+    QScrollArea#uwlib_ai_scroll QScrollBar:vertical {{
+      background: transparent;
+      border: none;
+      width: 8px;
+      margin: 0px;
+    }}
+    QScrollArea#uwlib_ai_scroll QScrollBar::handle:vertical {{
+      background: {t.border_strong};
+      border-radius: 4px;
+      min-height: 28px;
+    }}
+    QScrollArea#uwlib_ai_scroll QScrollBar::add-line:vertical,
+    QScrollArea#uwlib_ai_scroll QScrollBar::sub-line:vertical {{
+      height: 0px;
+    }}
+    QScrollArea#uwlib_ai_scroll QScrollBar::add-page:vertical,
+    QScrollArea#uwlib_ai_scroll QScrollBar::sub-page:vertical {{
+      background: transparent;
+    }}
+    QLabel.uwlib_ai_title {{
+      color: {t.text};
+      font-size: 14px;
+      font-weight: 700;
+    }}
+    QLabel.uwlib_ai_intro {{
+      color: {t.text_muted};
+      font-size: 13px;
+      padding: 18px 16px;
+    }}
+    QTextBrowser.uwlib_ai_text {{
+      color: {t.text};
+      background: transparent;
+      border: none;
+      font-size: 15px;
+      selection-background-color: {t.accent};
+      selection-color: {t.accent_text};
+    }}
+    QFrame.uwlib_ai_question {{
+      background: {t.accent_soft};
+      border: none;
+      border-radius: 12px;
+    }}
+    QFrame.uwlib_ai_answer {{
+      background: {t.surface_elevated};
+      border: 1px solid {line};
+      border-radius: 10px;
+    }}
+    QLabel.uwlib_ai_status {{
+      color: {t.text_muted};
+      font-size: 13px;
+      padding: 6px 16px;
+    }}
+    QFrame.uwlib_ai_error {{
+      background: {t.surface_elevated};
+      border: 1px solid {t.status_error};
+      border-radius: 12px;
+    }}
+    QLabel.uwlib_ai_badge {{
+      color: {t.text};
+      background: {t.accent_soft};
+      border-radius: 8px;
+      padding: 3px 9px;
+      font-size: 11px;
+      font-weight: 600;
+    }}
+    QPlainTextEdit#uwlib_ai_input {{
+      font-size: 14px;
+      padding: 3px 7px;
+      background: {t.surface_elevated};
+      border: 1px solid {strong_line};
+    }}
+    QPlainTextEdit#uwlib_ai_input:focus {{
+      border: 1px solid {t.accent};
+    }}
+    QPushButton.uwlib_ai_small {{
+      padding: 3px 10px;
+      font-size: 11px;
+      border: 1px solid {line};
+    }}
+    QPushButton#uwlib_ai_card_btn {{
+      background: transparent;
+      border: 1px solid {strong_line};
+      border-radius: 11px;
+      padding: 4px 12px;
+      font-size: 11px;
+    }}
+    QPushButton#uwlib_ai_card_btn:hover {{
+      background: {t.accent_soft};
+      border-color: {t.accent};
+      color: {t.accent};
+    }}
+    QPushButton#uwlib_ai_card_btn:disabled {{
+      color: {t.text_muted};
+      border-color: {line};
+    }}
+    QWidget#uwlib_ai_panel QCheckBox {{
+      margin: 0px;
+      spacing: 6px;
+    }}
+    QPushButton#uwlib_primary_btn:disabled {{
+      background: {t.surface_subtle};
+      color: {t.text_muted};
+      border-color: {t.border};
     }}
     """

@@ -38,6 +38,7 @@ class TestChromeBridge(unittest.TestCase):
             req = urllib.request.Request("http://127.0.0.1:47791/ping", headers={"Origin": "chrome-extension://abc"})
             with self.assertRaises(urllib.error.HTTPError) as ctx:
                 urllib.request.urlopen(req, timeout=2)
+            ctx.exception.close()
             self.assertEqual(ctx.exception.code, 403)
 
             # 2. Disallowed web origin -> 403
@@ -47,6 +48,7 @@ class TestChromeBridge(unittest.TestCase):
             )
             with self.assertRaises(urllib.error.HTTPError) as ctx:
                 urllib.request.urlopen(req, timeout=2)
+            ctx.exception.close()
             self.assertEqual(ctx.exception.code, 403)
 
             # 3. Wrong token -> 401
@@ -56,6 +58,7 @@ class TestChromeBridge(unittest.TestCase):
             )
             with self.assertRaises(urllib.error.HTTPError) as ctx:
                 urllib.request.urlopen(req, timeout=2)
+            ctx.exception.close()
             self.assertEqual(ctx.exception.code, 401)
 
             # 4. Valid /ping

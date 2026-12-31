@@ -51,6 +51,30 @@ class TestCredentialStore(unittest.TestCase):
         ok2, _ = credential_store.save_credentials("user@example.com", "")
         self.assertFalse(ok2)
 
+    def test_gemini_key_is_separate_from_login(self) -> None:
+        stored: dict[str, str] = {}
+
+        def fake_run(cmd, **_kwargs):
+            account = cmd[cmd.index("-a") + 1]
+            if cmd[1] == "add-generic-password":
+                stored[account] = cmd[-1]
+            elif cmd[1] == "delete-generic-password":
+                stored.pop(account, None)
+            elif account not in stored:
+                return SimpleNamespace(returncode=44, stdout="", stderr="could not be found")
+            return SimpleNamespace(returncode=0, stdout=stored.get(account, ""), stderr="")
+
+        with (
+            patch.object(credential_store, "_has_macos_security", return_value=True),
+            patch.object(credential_store.subprocess, "run", side_effect=fake_run),
+        ):
+            credential_store.save_credentials("user", "pass")
+            self.assertEqual(credential_store.load_gemini_key(), "")
+            self.assertTrue(credential_store.save_gemini_key(" key ")[0])
+            self.assertEqual(credential_store.load_gemini_key(), "key")
+            self.assertTrue(credential_store.clear_gemini_key()[0])
+            self.assertEqual(credential_store.load_gemini_key(), "")
+            self.assertEqual(credential_store.load_credentials(), ("user", "pass"))
 
 if __name__ == "__main__":
     unittest.main()

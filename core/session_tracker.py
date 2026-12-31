@@ -230,13 +230,6 @@ class MissedSessionTracker:
         self._save()
         return self._recording_end
 
-    def clear_recording(self) -> None:
-        self._recording_active = False
-        self._recording_start = None
-        self._recording_end = None
-        self._frozen_qids = None
-        self._save()
-
     def recording_state(self) -> tuple[bool, float | None, float | None]:
         return (self._recording_active, self._recording_start, self._recording_end)
 

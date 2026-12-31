@@ -1,6 +1,6 @@
-"""OS-native secure credential storage for UWorld login autofill.
+"""OS-native secure credential storage for the UWorld login and Gemini API key.
 
-Never stores passwords in plaintext JSON files. Uses:
+Never stores secrets in plaintext JSON files. Uses:
 - macOS: Keychain via built-in `security` CLI
 - Linux: libsecret via `secret-tool` (when available)
 - Fallback: optional `keyring` Python package (if installed in Anki)
@@ -16,6 +16,7 @@ from typing import Tuple
 
 SERVICE_NAME = "anki-uworld-medical-library"
 ACCOUNT_KEY = "default-account"
+GEMINI_ACCOUNT_KEY = "gemini-api-key"
 
 
 def _has_macos_security() -> bool:
@@ -51,15 +52,7 @@ def backend_name() -> str:
         return "Unavailable"
 
 
-def save_credentials(username: str, password: str) -> tuple[bool, str]:
-    """Store UWorld username and password in the OS secure keychain."""
-    user = (username or "").strip()
-    pwd = password or ""
-    if not user or not pwd:
-        return False, "Both username and password are required."
-
-    payload = json.dumps({"username": user, "password": pwd})
-
+def _save_secret(account: str, payload: str) -> tuple[bool, str]:
     if _has_macos_security():
         try:
             proc = subprocess.run(
@@ -70,7 +63,7 @@ def save_credentials(username: str, password: str) -> tuple[bool, str]:
                     "-s",
                     SERVICE_NAME,
                     "-a",
-                    ACCOUNT_KEY,
+                    account,
                     "-w",
                     payload,
                 ],
@@ -94,7 +87,7 @@ def save_credentials(username: str, password: str) -> tuple[bool, str]:
                     "service",
                     SERVICE_NAME,
                     "account",
-                    ACCOUNT_KEY,
+                    account,
                 ],
                 input=payload,
                 capture_output=True,
@@ -110,14 +103,14 @@ def save_credentials(username: str, password: str) -> tuple[bool, str]:
     try:
         import keyring  # type: ignore[import-not-found]
 
-        keyring.set_password(SERVICE_NAME, ACCOUNT_KEY, payload)
+        keyring.set_password(SERVICE_NAME, account, payload)
         return True, f"Saved securely to {backend_name()}."
     except Exception as exc:
         return False, f"No OS keychain backend available ({exc})."
 
 
-def load_credentials() -> Tuple[str, str] | None:
-    """Retrieve (username, password) from the OS secure keychain, or None if unset."""
+def _load_secret(account: str) -> str:
+    """Return the stored secret, or an empty string if unset."""
     raw = ""
 
     if _has_macos_security():
@@ -129,7 +122,7 @@ def load_credentials() -> Tuple[str, str] | None:
                     "-s",
                     SERVICE_NAME,
                     "-a",
-                    ACCOUNT_KEY,
+                    account,
                     "-w",
                 ],
                 capture_output=True,
@@ -139,7 +132,7 @@ def load_credentials() -> Tuple[str, str] | None:
             if proc.returncode == 0:
                 raw = proc.stdout.strip()
         except Exception:
-            return None
+            return ""
     elif _has_secret_tool():
         try:
             proc = subprocess.run(
@@ -149,7 +142,7 @@ def load_credentials() -> Tuple[str, str] | None:
                     "service",
                     SERVICE_NAME,
                     "account",
-                    ACCOUNT_KEY,
+                    account,
                 ],
                 capture_output=True,
                 text=True,
@@ -158,15 +151,82 @@ def load_credentials() -> Tuple[str, str] | None:
             if proc.returncode == 0:
                 raw = proc.stdout.strip()
         except Exception:
-            return None
+            return ""
     else:
         try:
             import keyring  # type: ignore[import-not-found]
 
-            raw = (keyring.get_password(SERVICE_NAME, ACCOUNT_KEY) or "").strip()
+            raw = (keyring.get_password(SERVICE_NAME, account) or "").strip()
         except Exception:
-            return None
+            return ""
+    return raw
 
+
+def _clear_secret(account: str, label: str) -> tuple[bool, str]:
+    if _has_macos_security():
+        try:
+            proc = subprocess.run(
+                [
+                    "security",
+                    "delete-generic-password",
+                    "-s",
+                    SERVICE_NAME,
+                    "-a",
+                    account,
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if proc.returncode == 0 or "could not be found" in (proc.stderr or "").lower():
+                return True, f"Removed {label} from {backend_name()}."
+            return False, (proc.stderr or f"Could not remove {label}.").strip()
+        except Exception as exc:
+            return False, str(exc)
+
+    if _has_secret_tool():
+        try:
+            subprocess.run(
+                [
+                    "secret-tool",
+                    "clear",
+                    "service",
+                    SERVICE_NAME,
+                    "account",
+                    account,
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            return True, f"Removed {label} from {backend_name()}."
+        except Exception as exc:
+            return False, str(exc)
+
+    try:
+        import keyring  # type: ignore[import-not-found]
+
+        keyring.delete_password(SERVICE_NAME, account)
+        return True, f"Removed {label} from {backend_name()}."
+    except Exception:
+        return True, f"No {label} found."
+
+
+def save_credentials(username: str, password: str) -> tuple[bool, str]:
+    """Store UWorld username and password in the OS secure keychain."""
+    user = (username or "").strip()
+    pwd = password or ""
+    if not user or not pwd:
+        return False, "Both username and password are required."
+
+    payload = json.dumps({"username": user, "password": pwd})
+
+    return _save_secret(ACCOUNT_KEY, payload)
+
+
+def load_credentials() -> Tuple[str, str] | None:
+    """Retrieve (username, password) from the OS secure keychain, or None if unset."""
+    raw = _load_secret(ACCOUNT_KEY)
     if not raw:
         return None
 
@@ -183,50 +243,22 @@ def load_credentials() -> Tuple[str, str] | None:
 
 def clear_credentials() -> tuple[bool, str]:
     """Delete any saved UWorld credentials from the OS secure keychain."""
-    if _has_macos_security():
-        try:
-            proc = subprocess.run(
-                [
-                    "security",
-                    "delete-generic-password",
-                    "-s",
-                    SERVICE_NAME,
-                    "-a",
-                    ACCOUNT_KEY,
-                ],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            if proc.returncode == 0 or "could not be found" in (proc.stderr or "").lower():
-                return True, f"Removed saved login from {backend_name()}."
-            return False, (proc.stderr or "Could not remove saved login.").strip()
-        except Exception as exc:
-            return False, str(exc)
+    return _clear_secret(ACCOUNT_KEY, "saved login")
 
-    if _has_secret_tool():
-        try:
-            subprocess.run(
-                [
-                    "secret-tool",
-                    "clear",
-                    "service",
-                    SERVICE_NAME,
-                    "account",
-                    ACCOUNT_KEY,
-                ],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            return True, f"Removed saved login from {backend_name()}."
-        except Exception as exc:
-            return False, str(exc)
 
-    try:
-        import keyring  # type: ignore[import-not-found]
+def save_gemini_key(api_key: str) -> tuple[bool, str]:
+    """Store the user's Gemini API key in the OS secure keychain."""
+    key = (api_key or "").strip()
+    if not key:
+        return False, "Paste your Gemini API key first."
+    return _save_secret(GEMINI_ACCOUNT_KEY, key)
 
-        keyring.delete_password(SERVICE_NAME, ACCOUNT_KEY)
-        return True, f"Removed saved login from {backend_name()}."
-    except Exception:
-        return True, "No saved login found."
+
+def load_gemini_key() -> str:
+    """Return the saved Gemini API key, or an empty string if unset."""
+    return _load_secret(GEMINI_ACCOUNT_KEY)
+
+
+def clear_gemini_key() -> tuple[bool, str]:
+    """Delete the saved Gemini API key from the OS secure keychain."""
+    return _clear_secret(GEMINI_ACCOUNT_KEY, "Gemini API key")

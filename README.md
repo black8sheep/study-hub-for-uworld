@@ -30,13 +30,25 @@ New to Anki? See the [beginner tutorial](https://black8sheep.github.io/study-hub
 - **Single-Window Docked Study Pane (`50% | 65% | Full`)**
   - Docks cleanly inside Anki's main window with persistent login storage (`user_files/browser_profile`).
   - Switch to **`Full`** after finishing flashcards for distraction-free QBank blocks (automatically switches zoom to **`100%`**, and restores your docked zoom when you exit).
-  - Compact toolbar: Back (`‹`), Forward (`›`), Reload (`↻`), Home (`⌂`), URL/search bar, `50% | 65% | Full`, Zoom (`−` `75%` `+`), **`⋯`** utility menu (`Close Left & Right Side Menus`, `Pin Medical Library`, `Open in Default Browser`, `Settings & Saved Login…`), and Hide (`×`).
-- **Reading & Layout Comfort (No Content Copying/Saving)**
+  - One compact top bar: Back (`‹`), Forward (`›`), Reload (`↻`), the current card's QIDs (click to copy), **`AI`**, `50% | 65% | Full`, **`▾`**, **`⋯`** and Hide (`×`).
+  - **`▾`** opens a tools row with search, Create Test, Find Cards, Figures, saved pages and zoom. **`⋯`** lists every tool, plus UWorld Home, side menus, Open in Default Browser and Settings.
+- **Reading & Layout Comfort (No UWorld Images Saved)**
   - Auto-opens Medical Library after sign-in and collapses left/right side menus **only after UWorld finishes loading** (zero flickering).
   - Fits UWorld's **Exhibit Display** modal cleanly inside narrow Anki panes using CSS (`object-fit: contain`) so diagrams remain readable while preserving UWorld's native zoom/pan controls.
 - **Built-in Find Cards from UWorld**
   - Detects the active `Question Id` inside the test player so **`Find Cards #15864`** opens matching AnKing/Anki cards in Anki's Card Browser in one click.
   - Use **`▾`** to look up all visited questions from the block or open the manual QID search dialog.
+- **Ask Gemini: AI Chat Beside Your Cards (Optional)**
+  - Highlight text on a card or in UWorld, right-click → **Ask Gemini**, edit your question and send it. Answers stream in as they're written, and you can ask follow-ups.
+  - Open or hide the pane with **`AI`** in UHub's top bar or `Ctrl+Shift+G`. **Layout ▾** offers five positions, and **`⚙`** opens the AI settings.
+  - Press **+ Card** to include the card you're on: only the question before you flip it, or the question and answer after. **Images** stays off until you check it, and applies to that one question.
+  - Moving to a different card starts a new chat. Flipping the card keeps it.
+  - **+ Lecture Note** condenses the chat into one short sentence, with no bullets, and adds it to the card's **Lecture Notes** field. Anki's Undo removes it. The button needs a note type with that field, such as AnKing.
+  - If a model is slow or overloaded, another Gemini model answers instead, and the chat says so.
+  - Uses **your own Gemini API key** ([get one from Google](https://aistudio.google.com/apikey)), stored in your OS keychain. Nothing is sent to Google until you press **Ask** or **+ Lecture Note**. AI answers can be wrong, so check anything important.
+- **Comfortable to Read**
+  - Follows Anki's light or dark theme, and has a text size setting (80–150%) for UHub's bars and the chat pane in **Settings → General**.
+  - Settings opens as part of Anki's window, for smoother use in macOS fullscreen.
 - **Card → UWorld Workflow**
   - Highlight any term (2–80 chars) on a flashcard to search UWorld's live Medical Library search bar.
   - Track missed session QIDs separately for **Step 1**, **Step 2 CK**, and **Step 3**, then customize **Tutor / Regular**, **Timed / Untimed**, **Step 2 Review / Shelf Review**, block cap (`1–40`), and QIDs in the **Create Custom UWorld Test** dialog (auto-skips inactive/already-used QIDs).
@@ -62,6 +74,9 @@ New to Anki? See the [beginner tutorial](https://black8sheep.github.io/study-hub
 
 - `Ctrl+Shift+U` — Show / hide the UHub pane
 - `Ctrl+Alt+U` — Search selected card text
+- `Ctrl+Shift+G` — Show / hide the AI chat pane
+
+On a Mac, use `Cmd` for `Ctrl` and `Option` for `Alt`.
 
 ## Running Unit Tests
 

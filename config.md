@@ -2,27 +2,45 @@
 
 > Independent, unofficial community add-on. Not affiliated with, endorsed by, or sponsored by UWorld or Ankitects Pty Ltd. Does not include, copy, scrape, or save copyrighted UWorld images or content.
 
-- **uworld_home_url**: Start URL opened inside the embedded UWorld window (`⌂` Home button).
+- **uworld_home_url**: Start URL opened inside the embedded UWorld window (**⋯ → UWorld Home**).
 - **uworld_medical_library_url**: Automatically learned whenever you open the real Medical Library inside `apps.uworld.com/.../articleslibrary/...` (used once you're signed in inside `apps.uworld.com` so UWorld's session token is already initialized). Leave blank to let the add-on learn it automatically.
 - **study_exam**: The USMLE exam you are currently studying for (`"step1"`, `"step2"`, `"step3"`). Leave blank to be prompted once on first open.
 - **uworld_library_url_template**: Optional custom search URL template (`{query}` is URL-encoded). Leave blank by default — searching or looking up a card term copies it to your clipboard so you can paste it into UWorld's in-app search without leaving your session.
 - **default_layout**: Initial layout when opening UWorld: `"docked"` (built into the same Anki window, recommended) or `"floating"` (separate pop-out window).
 - **dock_width_ratio**: Fraction of Anki's window width given to the docked UWorld pane (e.g., `0.55` = 55% UWorld / 45% flashcards).
 - **browser_zoom**: Default zoom factor for the embedded UWorld browser (e.g., `0.75` = 75%).
+- **font_scale**: Text size in UHub's bars and the Ask Gemini pane, from `0.8` to `1.5` (`1.0` = 100%). Change it in **Settings → General**. Web pages use `browser_zoom` instead.
 - **use_compatible_user_agent**: Send a standard desktop Chrome User-Agent string instead of QtWebEngine's default string to avoid "browser not supported" warnings.
 - **custom_user_agent**: Optional custom User-Agent override (leave blank to auto-match your OS).
 - **auto_collapse_uworld_sidebars**: Automatically click UWorld's own close/collapse buttons for the Medical Library navigation sidebars when opening a library article.
 - **auto_hide_figures_panel**: Auto-collapse the right `FIGURES / TABLES` panel for extra reading width (toggle anytime with the **`Figures`** button, and automatically expands when clicking an inline figure/table link).
-- **auto_search_on_highlight**: Automatically type and search highlighted text from an Anki card (2–80 characters) directly inside UWorld's in-app search box and center the results.
+- **auto_search_on_highlight**: Automatically type and search highlighted text from an Anki card (2–80 characters) directly inside UWorld's in-app search box and center the results, while UWorld is in view. If only the Ask Gemini pane is in view, the text goes into its question box without being sent. If neither is, nothing happens.
 - **auto_open_library_after_login**: Automatically open your saved Medical Library bookmark (or click UWorld's **Medical Library** launch button) once after signing in.
 - **auto_fill_login**: Automatically fill your saved UWorld username and password from your OS encrypted keychain (**macOS Keychain** / Linux Secret Service / `keyring`) whenever the UWorld login page appears over HTTPS. Passwords are never saved in `config.json`.
 - **create_test_mode**: Default test mode when creating a block from missed cards: `"tutor"`, `"regular"`, or `"keep"` (leave UWorld's current selection).
 - **create_test_timing**: Default timing mode: `"untimed"`, `"timed"`, or `"keep"`.
+- **create_test_review_track**: Step 2 CK tab to use: `"step2_review"`, `"shelf_review"` or `"keep"` (leave UWorld's current selection).
 - **create_test_max_qids**: Maximum questions per block (`1–40`, default `40`).
 - **auto_click_generate_test**: Automatically click **Generate Test** after filling QIDs (uncheck to pause and review first).
 - **unassigned_qid_step**: Optional bucket (`""`, `"step1"`, `"step2"`, `"step3"`) for generic `#UWorld::[QID]` tags that don't specify a Step number.
+- **missed_reset_mode**: Which missed questions count toward **Create Test**: `"daily"`, `"session"`, `"24h"`, `"3d"`, `"7d"`, `"custom_days"`, `"recorded"` (manual start/stop) or `"manual"` (until you clear them).
+- **missed_day_start_hour**: Hour (`0–23`) at which `"daily"` starts a new day.
+- **missed_custom_days**: Number of days for `"custom_days"`.
+- **include_mobile_revlog**: Also count cards missed on your phone or another computer, once they sync.
+- **set_convert_mode**: How **Convert Set to Study Deck** adds cards: `"filtered_deck"` or `"set_due_date"`.
+- **set_convert_due_days**: Days from today that `"set_due_date"` makes cards due (`0` = today).
+- **set_convert_unsuspend**: Unsuspend matching cards when converting a set.
+- **set_convert_card_scope**: `"all"` matching cards or only `"new_or_suspended"` ones.
+- **chrome_bridge_enabled** / **chrome_bridge_port** / **chrome_bridge_token**: Connection to the **UHub Bridge** Chrome extension on this computer. Leave the token blank unless you also set one in the extension.
 - **create_test_urls**: Per-exam pinned URLs (`step1`, `step2`, `step3`) pointing directly to each QBank's **Create Test** page so `Create Test ▾` jumps straight there without hunting through menus.
-- **bookmarks**: Quick-access chip buttons shown above the embedded browser (`label` + `url`).
-- **show_qid_badges**: Parse AnKing-style `#UWorld::*::[QID]` tags on the current card and show them in a compact strip at the top with a Copy button.
+- **bookmarks**: Quick-access pages shown in UHub's tools row and **⋯** menu (`label` + `url`).
+- **show_qid_badges**: Parse AnKing-style `#UWorld::*::[QID]` tags on the current card and show them in UHub's top bar. Click to copy. Hidden when the card has none.
+- **uhub_tools_open**: Whether UHub's tools row is open. Saved automatically when you use the **▾** button.
+- **gemini_model**: Gemini model used by right-click → **Ask Gemini** (defaults to `"gemini-3.5-flash-lite"`). Choose one in **Settings → AI**, or enter any other Gemini model ID here. Your API key is saved in the OS keychain through **Settings → AI**, never here.
+- **chat_layout**: Where the Ask Gemini pane sits: `"left_bottom"`, `"right_half"`, `"uworld_left_gemini_right"`, `"three_column"` or `"bottom_drawer"`. Change it from the pane's **Layout ▾** menu.
+- **chat_layout_sizes**: Saved automatically when you drag the dividers in each layout.
+- **chat_panel_height** / **chat_panel_state**: Saved automatically when you resize or collapse the Ask Gemini pane.
+- **chat_card_text**: Whether **+ Card** in the Ask Gemini pane includes the card's text. Set by the pane's **Text** switch. **Images** isn't saved: it's off for every question until you check it.
 - **shortcut_toggle_sidebar**: Keyboard shortcut to show/hide the UWorld window.
 - **shortcut_lookup_selection**: Keyboard shortcut to copy selected card text and jump to the UWorld window.
+- **shortcut_toggle_chat**: Keyboard shortcut to show/hide the Ask Gemini pane.

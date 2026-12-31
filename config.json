@@ -6,6 +6,8 @@
   "default_layout": "docked",
   "dock_width_ratio": 0.55,
   "browser_zoom": 0.75,
+  "font_scale": 1.0,
+  "uhub_tools_open": false,
   "use_compatible_user_agent": true,
   "custom_user_agent": "",
   "auto_collapse_uworld_sidebars": true,
@@ -35,6 +37,12 @@
     }
   ],
   "show_qid_badges": true,
+  "gemini_model": "gemini-3.5-flash-lite",
+  "chat_layout": "left_bottom",
+  "chat_layout_sizes": {},
+  "chat_panel_height": 340,
+  "chat_panel_state": "hidden",
+  "chat_card_text": true,
   "set_convert_mode": "filtered_deck",
   "set_convert_due_days": 0,
   "set_convert_unsuspend": true,
@@ -43,5 +51,6 @@
   "chrome_bridge_port": 47683,
   "chrome_bridge_token": "",
   "shortcut_toggle_sidebar": "Ctrl+Shift+U",
-  "shortcut_lookup_selection": "Ctrl+Alt+U"
+  "shortcut_lookup_selection": "Ctrl+Alt+U",
+  "shortcut_toggle_chat": "Ctrl+Shift+G"
 }

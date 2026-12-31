@@ -7,7 +7,6 @@ and verified against live UWorld DOM structure on www.uworld.com and apps.uworld
 from __future__ import annotations
 
 import json
-import re
 
 COMPAT_SCRIPT_NAME = "uwlib_browser_compat"
 AUTO_COLLAPSE_SCRIPT_NAME = "uwlib_auto_collapse_sidebars"

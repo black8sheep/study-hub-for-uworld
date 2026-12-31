@@ -2,14 +2,32 @@
 
 from __future__ import annotations
 
+import threading
+import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from aqt import dialogs, gui_hooks, mw
-from aqt.qt import QAction, QApplication, QKeySequence, QShortcut, Qt
+from aqt.qt import QAction, QApplication, QKeySequence, QShortcut, Qt, QTimer
 from aqt.utils import openLink, tooltip
 
+from .core.ai_search import (
+    DEFAULT_GEMINI_MODEL,
+    GeminiAnswer,
+    GeminiError,
+    SYSTEM_PROMPT,
+    Turn,
+    ask_gemini,
+    clean_selection,
+    images_to_send,
+    menu_label,
+)
+from .core.card_context import CardAttachment, build_card
+from .core.highlight_routing import GEMINI, UWORLD, highlight_target
+from .core.chat_layouts import CHAT_LAYOUTS, LAYOUTS_NEEDING_UWORLD
 from .core.chrome_bridge import ChromeBridgeServer, DEFAULT_BRIDGE_PORT
+from .core.credential_store import load_gemini_key
+from .core.lecture_note import NOTE_SYSTEM_PROMPT, append_note_html, resolve_target_field
 from .core.qid_parser import extract_uworld_qids, parse_qid_input
 from .core.session_tracker import (
     RESET_DAILY,
@@ -25,6 +43,9 @@ from .core.set_scheduler import (
     inspect_matching_cards,
 )
 from .core.uworld_scripts import build_card_selection_script
+from .ui.ai_chat_panel import CHAT_COLLAPSED, CHAT_HIDDEN, CHAT_OPEN, AIChatPanel, ChatEvents
+from .ui.card_images import can_read_image, load_images
+from .ui.chat_layout import ChatLayoutManager, in_view
 from .ui.convert_set_dialog import ConvertSetDialog
 from .ui.settings_dialog import SettingsDialog
 from .ui.sidebar import UWorldBrowserDock
@@ -33,11 +54,13 @@ ADDON_DIR = Path(__file__).resolve().parent
 BROWSER_PROFILE_DIR = ADDON_DIR / "user_files" / "browser_profile"
 MISSED_QIDS_PATH = ADDON_DIR / "user_files" / "missed_qids.json"
 BUY_ME_A_COFFEE_URL = "https://buymeacoffee.com/sleepblacksheep"
-ADDON_VERSION = "0.1.21"
+ADDON_VERSION = "0.1.22"
 
 _tracker = MissedSessionTracker(storage_path=MISSED_QIDS_PATH)
 _browser_dock: UWorldBrowserDock | None = None
 _settings_dialog: SettingsDialog | None = None
+_chat: ChatLayoutManager | None = None
+_reviewed_card_id: int | None = None  # The last card shown, so a new one starts a new chat
 _shortcuts: list[QShortcut] = []
 _cached_config: dict[str, Any] | None = None
 _chrome_bridge: ChromeBridgeServer | None = None
@@ -79,7 +102,13 @@ def _sync_revlog_missed() -> None:
 
 def _save_config(new_config: dict[str, Any]) -> None:
     global _cached_config
+    old = _get_config()
     _cached_config = dict(new_config)
+    # Settings holds a snapshot, so keep any chat pane changes made while it was open.
+    layout_choice = _cached_config.pop("chat_layout_choice", None)
+    for name in ("chat_panel_height", "chat_panel_state", "chat_layout", "chat_layout_sizes"):
+        if name in old:
+            _cached_config[name] = old[name]
     mw.addonManager.writeConfig(__name__, _cached_config)
     _apply_tracker_window(_cached_config)
     _sync_revlog_missed()
@@ -87,6 +116,20 @@ def _save_config(new_config: dict[str, Any]) -> None:
     if _browser_dock is not None:
         _browser_dock.refresh_bookmarks()  # Also updates missed-card badge & footer status
         _browser_dock.apply_browser_settings()
+        if _cached_config.get("dock_width_ratio") != old.get("dock_width_ratio"):
+            _browser_dock.apply_saved_width(float(_cached_config.get("dock_width_ratio", 0.55)))
+    if _chat is not None:
+        _chat.panel.refresh_model()
+        if _cached_config.get("font_scale") != old.get("font_scale"):
+            _chat.panel.apply_theme()
+        _sync_note_button()
+    if layout_choice:
+        if str(old.get("chat_panel_state", CHAT_HIDDEN)) == CHAT_HIDDEN:
+            _update_config({"chat_layout": layout_choice})  # Used the next time it opens.
+            if _chat is not None:
+                _chat.reload_layout()
+        else:
+            _set_chat_layout(layout_choice)
 
 
 def _save_zoom(factor: float) -> None:
@@ -169,6 +212,96 @@ def _open_browser_search(query: str) -> None:
     browser.activateWindow()
 
 
+def _save_note_field(card: Any, field: str, new_html: str) -> str:
+    """Save one field of the card being reviewed, then redraw it with Lecture Notes open.
+
+    Undoable in Anki. Returns a hint to add to the success message.
+    """
+    col, reviewer = mw.col, mw.reviewer
+    note = card.note()
+    try:
+        mw.checkpoint("Update Lecture Notes")
+    except Exception:
+        pass
+    note[field] = new_html
+    if hasattr(col, "update_note"):
+        col.update_note(note)
+    else:
+        note.flush()
+    if hasattr(mw, "update_undo_actions"):
+        mw.update_undo_actions()  # Otherwise Undo can stay greyed out until the next review.
+
+    # Reload the in-memory card from SQLite so Reviewer immediately renders the change.
+    try:
+        card.load()
+    except Exception:
+        pass
+
+    state = getattr(reviewer, "state", "")
+    try:
+        if hasattr(reviewer, "_redraw_current_card"):
+            reviewer._redraw_current_card()
+        elif state == "answer":
+            reviewer._showAnswer()
+        elif state == "question":
+            reviewer._showQuestion()
+    except Exception:
+        pass
+
+    if state == "answer":
+        web = getattr(reviewer, "web", None)
+        if web is not None and hasattr(web, "eval"):
+            def _reveal_lecture_notes() -> None:
+                try:
+                    web.eval(
+                        "(() => {"
+                        " const btns = Array.from(document.querySelectorAll('a.hint, button.hint, .hint-button, button, a'));"
+                        " const b = btns.find(el => {"
+                        "   const st = window.getComputedStyle(el);"
+                        "   if (st.display === 'none' || st.visibility === 'hidden') return false;"
+                        "   const txt = (el.textContent || '').replace(/\\s+/g, ' ').trim();"
+                        "   return /^lecture\\s*notes$/i.test(txt);"
+                        " });"
+                        " if (b) b.click();"
+                        "})();"
+                    )
+                except Exception:
+                    pass
+
+            QTimer.singleShot(180, _reveal_lecture_notes)
+        return ""
+    return " Flip card to view."
+
+
+def _lecture_note_target(card: Any) -> tuple[str | None, str]:
+    """Return the card's Lecture Notes field, or why there isn't one to use."""
+    if card is None or mw.col is None or mw.state != "review":
+        return None, "Open a card first."
+    field = resolve_target_field(list(card.note().keys()))
+    return field, "" if field else "This card has no “Lecture Notes” field."
+
+
+def _sync_note_button() -> None:
+    if _chat is not None:
+        _chat.panel.set_note_problem(_lecture_note_target(mw.reviewer.card)[1])
+
+
+def _save_lecture_note(card_id: int, lines: list[str]) -> tuple[bool, str]:
+    """Add Gemini's takeaways to the card they were written for."""
+    card = mw.reviewer.card
+    if mw.state != "review" or card is None or card.id != card_id:
+        return False, "You've moved to a different card, so the lecture note wasn't saved."
+    try:
+        card.note(reload=True)  # The note may have been edited while Gemini was writing.
+        field, problem = _lecture_note_target(card)
+        if field is None:
+            return False, problem
+        where = _save_note_field(card, field, append_note_html(card.note()[field], lines))
+    except Exception as exc:
+        return False, f"The lecture note couldn't be saved: {type(exc).__name__}"
+    return True, f"Added to {field}.{where}"
+
+
 def _inspect_set_cards(qids: list[str], step: str = "all", card_scope: str = SCOPE_ALL) -> CardBreakdown | None:
     col = getattr(mw, "col", None)
     if col is None:
@@ -229,13 +362,8 @@ def _open_convert_set_dialog(
         except Exception:
             pass
 
-    parent_win = (
-        _browser_dock
-        if (_browser_dock is not None and _browser_dock.isVisible() and _browser_dock.isFloating())
-        else mw
-    )
     dialog = ConvertSetDialog(
-        parent=parent_win,
+        parent=_dialog_parent(),
         config=_get_config(),
         initial_qids=qids,
         incorrect_qids=inc_qids,
@@ -411,6 +539,9 @@ def _ensure_browser() -> UWorldBrowserDock:
             on_create_test_url_pinned=_save_create_test_url,
             on_open_browser_search=_open_browser_search,
             on_count_cards=_count_matching_cards,
+            on_ask_ai=_ask_ai,
+            on_toggle_chat=_toggle_chat,
+            on_tools_toggled=lambda is_open: _update_config({"uhub_tools_open": is_open}),
             on_open_convert_set=_open_convert_set_dialog,
             on_save_create_test_defaults=_save_create_test_defaults,
             tracker=_tracker,
@@ -418,6 +549,11 @@ def _ensure_browser() -> UWorldBrowserDock:
         mw.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, _browser_dock)
         _browser_dock.hide()
         _browser_dock.visibilityChanged.connect(lambda _visible: _sync_home_buttons_visibility())
+        _browser_dock.visibilityChanged.connect(_on_browser_changed)
+        _browser_dock.topLevelChanged.connect(_on_browser_changed)
+        if _chat is not None:
+            _chat.on_browser_created()
+        _sync_ai_button()
     return _browser_dock
 
 
@@ -521,11 +657,14 @@ def _on_js_message(handled: tuple[bool, Any], message: str, context: Any) -> tup
     if len(term) < 2:
         return (True, None)
 
-    dock = _ensure_browser()
-    dock.show()
-    dock.ensure_initial_layout()
-    dock.raise_()
-    dock.lookup_in_uworld(term)
+    target = highlight_target(
+        uworld_in_view=_browser_dock is not None and in_view(_browser_dock),
+        gemini_in_view=_chat is not None and _chat.is_in_view(),
+    )
+    if target == UWORLD:
+        _browser_dock.lookup_in_uworld(term)
+    elif target == GEMINI:
+        _chat.panel.insert_highlight(clean_selection(term))
     return (True, None)
 
 
@@ -546,36 +685,284 @@ def _on_webview_context_menu(webview: Any, menu: Any) -> None:
 
     action.triggered.connect(_trigger)
 
+    ai_action = menu.addAction(menu_label(selected))
+    ai_action.triggered.connect(lambda _checked=False: _ask_ai(selected))
+
+
+def _ask_ai(text: str) -> None:
+    """Open the chat pane with highlighted text ready to edit."""
+    if _browser_dock is not None:
+        _browser_dock.exit_full_mode()  # Full mode covers Anki, which would hide the chat.
+    mw.activateWindow()
+    manager = _ensure_chat()
+    manager.panel.start(clean_selection(text))
+    manager.bring_to_front()
+
+
+def _ensure_chat() -> ChatLayoutManager:
+    """Create the chat pane and place it according to the chosen layout."""
+    global _chat
+    if _chat is None:
+        panel = AIChatPanel(
+            parent=mw.form.centralwidget,
+            on_send=_send_to_gemini,
+            on_send_note=lambda turns, events: _send_to_gemini(turns, events, NOTE_SYSTEM_PROMPT),
+            on_save_note=_save_lecture_note,
+            on_open_settings=_open_ai_settings,
+            get_model=_gemini_model,
+            on_state_changed=_on_chat_state_changed,
+            on_choose_layout=_set_chat_layout,
+            on_leave=_leave_chat,
+            get_card=_current_card,
+            card_available=mw.state == "review",
+            get_text_scale=lambda: _get_config().get("font_scale"),
+            include_card_text=bool(_get_config().get("chat_card_text", True)),
+            on_include_card_text=lambda include: _update_config({"chat_card_text": include}),
+            height=int(_get_config().get("chat_panel_height", 340)),
+        )
+        _chat = ChatLayoutManager(
+            mw=mw,
+            panel=panel,
+            get_browser=lambda: _browser_dock,
+            get_config=_get_config,
+            update_config=_update_config,
+        )
+        if _browser_dock is not None:
+            _browser_dock.installEventFilter(_chat)
+        _chat.arrange()
+        _sync_note_button()
+    return _chat
+
+
+def _restore_chat() -> None:
+    """Reopen the pane as it was left. Runs after Anki restores its own window layout."""
+    state = str(_get_config().get("chat_panel_state", CHAT_HIDDEN))
+    if state in (CHAT_OPEN, CHAT_COLLAPSED):
+        _ensure_chat().panel.set_state(state)
+
+
+def _toggle_chat() -> None:
+    if _browser_dock is not None:
+        _browser_dock.exit_full_mode()
+    manager = _ensure_chat()
+    if not manager.is_behind_uworld():
+        manager.panel.toggle()
+    manager.bring_to_front()
+    _sync_ai_button()
+
+
+def _sync_ai_button() -> None:
+    """Highlight UHub's AI button while the chat pane is open."""
+    is_open = _chat is not None and _chat.panel.state == CHAT_OPEN
+    if _browser_dock is not None:
+        _browser_dock.set_chat_open(is_open)
+
+
+def _set_chat_layout(layout: str) -> None:
+    """Switch presets, opening UWorld for the ones built around it."""
+    if _browser_dock is not None:
+        _browser_dock.exit_full_mode()
+    manager = _ensure_chat()
+    if layout in LAYOUTS_NEEDING_UWORLD:
+        dock = _ensure_browser()
+        dock.show()
+        dock.ensure_initial_layout()
+        if dock.isFloating():
+            dock.dock_into_anki()
+        dock.ensure_browser_loaded()
+    manager.set_layout(layout)
+    manager.bring_to_front()
+
+
+def _leave_chat() -> None:
+    """Return the keyboard to the card, or to UWorld if the card is hidden."""
+    if _chat is not None and _chat.cards_hidden() and _browser_dock is not None:
+        _browser_dock.setFocus()
+    else:
+        mw.web.setFocus()
+
+
+def _on_chat_state_changed(height: int, state: str) -> None:
+    _update_config({"chat_panel_height": height, "chat_panel_state": state})
+    if _chat is not None:
+        _chat.sync_visibility()
+    _sync_ai_button()
+
+
+def _on_browser_changed(*_args: Any) -> None:
+    if _chat is not None:
+        _chat.on_browser_changed()
+
+
+def _current_card() -> CardAttachment | None:
+    """Read the card being reviewed: the question, plus the answer once it's flipped."""
+    card = getattr(mw.reviewer, "card", None)
+    if mw.state != "review" or card is None or mw.col is None:
+        return None
+    is_flipped = mw.reviewer.state == "answer"
+    return build_card(
+        card_id=card.id,
+        question_html=card.question(),
+        answer_html=card.answer() if is_flipped else None,
+        note_type=card.note_type()["name"],
+        deck=mw.col.decks.name(card.odid or card.did),
+        tags=card.note().tags,
+        media_dir=Path(mw.col.media.dir()),
+        can_read=can_read_image,
+    )
+
+
+def _on_reviewer_did_show_question(card: Any) -> None:
+    """Start a fresh chat when a different card comes up. Coming back to the same one keeps it."""
+    global _reviewed_card_id
+    previous, _reviewed_card_id = _reviewed_card_id, card.id
+    if _chat is not None and previous is not None and previous != card.id:
+        _chat.panel.reset_for_new_card()
+    _sync_note_button()
+
+
+def _on_reviewer_did_show_answer(card: Any) -> None:
+    if _chat is not None:
+        _chat.panel.update_card(card.id)
+
+
+def _on_state_did_change(*_args: Any) -> None:
+    if _chat is not None:
+        _chat.panel.set_card_available(mw.state == "review")
+        _sync_note_button()
+        _chat.sync_card_shortcuts()  # Anki makes new shortcuts for each screen.
+
+
+def _update_config(changes: dict[str, Any]) -> None:
+    cfg = _get_config()
+    if any(cfg.get(name) != value for name, value in changes.items()):
+        cfg.update(changes)
+        _save_config_quiet(cfg)
+
+
+def _save_layout_on_close() -> None:
+    if _chat is not None:
+        _chat.save_sizes()
+    elif _browser_dock is not None:
+        ratio = _browser_dock.dragged_width_ratio()
+        if ratio is not None:
+            _update_config({"dock_width_ratio": ratio})
+
+
+def _gemini_model() -> str:
+    return str(_get_config().get("gemini_model", DEFAULT_GEMINI_MODEL))
+
+
+def _send_to_gemini(
+    turns: list[Turn], events: ChatEvents, system: str = SYSTEM_PROMPT
+) -> Callable[[], None]:
+    """Stream Gemini's answer in the background. Returns a function that cancels it."""
+    model = _gemini_model()
+    cancelled = threading.Event()
+    last_update = 0.0
+
+    def _on_text(text: str) -> None:
+        nonlocal last_update
+        now = time.monotonic()
+        if now - last_update >= 0.08:  # Redraw at most ~12 times a second.
+            last_update = now
+            mw.taskman.run_on_main(lambda: events.on_text(text))
+
+    def _task() -> GeminiAnswer:
+        paths = images_to_send(turns)
+        images = load_images(paths)
+        answer = ask_gemini(
+            turns,
+            load_gemini_key(),
+            model,
+            on_text=_on_text,
+            on_status=lambda message: mw.taskman.run_on_main(lambda: events.on_status(message)),
+            is_cancelled=cancelled.is_set,
+            images=images,
+            system=system,
+        )
+        unread = len(paths) - len(images)
+        if unread:
+            note = f"{unread} card image{'' if unread == 1 else 's'} couldn't be read, so Gemini didn't see it all."
+            answer = answer._replace(note=f"{note} {answer.note}".strip())
+        return answer
+
+    def _on_done(future: Any) -> None:
+        try:
+            answer = future.result()
+        except GeminiError as exc:
+            events.on_error(exc)
+        except Exception as exc:
+            events.on_error(GeminiError(f"Something went wrong: {type(exc).__name__}"))
+        else:
+            events.on_answer(answer)
+
+    try:
+        # Stay out of Anki's one-at-a-time database queue: it would delay the answer,
+        # and a slow answer would hold up reviews.
+        mw.taskman.run_in_background(_task, _on_done, uses_collection=False)
+    except TypeError:  # Older Anki versions don't have uses_collection.
+        mw.taskman.run_in_background(_task, _on_done)
+    return cancelled.set
+
 
 def _clear_browser_data() -> None:
     dock = _ensure_browser()
     dock.clear_browser_data()
 
 
+def _dialog_parent() -> Any:
+    """Return the window a dialog belongs over: UHub while it's popped out, otherwise Anki."""
+    dock = _browser_dock
+    return dock if dock is not None and dock.isVisible() and dock.isFloating() else mw
+
+
 def _open_settings() -> None:
-    """Open Settings as a non-modal standalone window to prevent macOS QtWebEngine blackouts."""
+    """Open Settings as an ordinary, non-modal dialog that belongs to Anki's window.
+
+    On macOS, a window without a parent can go fullscreen by itself, so opening one over
+    fullscreen Anki switches to another Space and blacks out the screen. A window-modal
+    dialog isn't used either, because it can become a sheet.
+    """
     global _settings_dialog
     if _settings_dialog is not None and _settings_dialog.isVisible():
         _settings_dialog.raise_()
         _settings_dialog.activateWindow()
         return
 
-    # Using parent=None + non-modal show() avoids macOS GPU compositor sheets / Space jumps
-    # that occur when a modal QDialog overlaps a QWebEngineView.
+    owner = _dialog_parent()
+    previous_focus = QApplication.focusWidget()
     dialog = SettingsDialog(
-        parent=None,  # type: ignore[arg-type]
+        parent=owner,
         config=_get_config(),
         on_save=_save_config,
         bridge_status=_bridge_status_text(),
         on_clear_browser_data=_clear_browser_data,
     )
-    dialog.setWindowFlag(Qt.WindowType.Window, True)
+    dialog.finished.connect(lambda _result: _restore_focus(owner, previous_focus))
     dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
     dialog.destroyed.connect(lambda: _clear_settings_ref(dialog))
     _settings_dialog = dialog
     dialog.show()
     dialog.raise_()
     dialog.activateWindow()
+
+
+def _restore_focus(window: Any, widget: Any) -> None:
+    """Hand the keyboard back to where it was before a dialog opened."""
+    try:
+        if window.isVisible():
+            window.activateWindow()
+        if widget is not None and widget.isVisible():
+            widget.setFocus()
+    except RuntimeError:
+        pass  # Qt has already deleted it.
+
+
+def _open_ai_settings() -> None:
+    _open_settings()
+    if _settings_dialog is not None:
+        _settings_dialog.show_ai_tab()
 
 
 def _clear_settings_ref(dialog: SettingsDialog) -> None:
@@ -595,6 +982,16 @@ def _register_menu_and_shortcuts() -> None:
     convert_action = QAction("Convert UWorld Set to Deck…", mw)
     convert_action.triggered.connect(lambda: _open_convert_set_dialog())
     menu.addAction(convert_action)
+
+    chat_action = QAction("Show / Hide Ask Gemini", mw)
+    chat_action.triggered.connect(lambda _checked=False: _toggle_chat())
+    menu.addAction(chat_action)
+
+    layout_menu = menu.addMenu("Ask Gemini Layout")
+    for name, label, tip in CHAT_LAYOUTS:
+        layout_action = layout_menu.addAction(label)
+        layout_action.setToolTip(tip)
+        layout_action.triggered.connect(lambda _checked=False, choice=name: _set_chat_layout(choice))
 
     settings_action = QAction("Settings…", mw)
     settings_action.triggered.connect(_open_settings)
@@ -619,6 +1016,12 @@ def _register_menu_and_shortcuts() -> None:
         sc2 = QShortcut(QKeySequence(lookup_seq), mw)
         sc2.activated.connect(_lookup_selected_text)
         _shortcuts.append(sc2)
+
+    chat_seq = str(cfg.get("shortcut_toggle_chat", "Ctrl+Shift+G")).strip()
+    if chat_seq:
+        sc3 = QShortcut(QKeySequence(chat_seq), mw)
+        sc3.activated.connect(_toggle_chat)
+        _shortcuts.append(sc3)
 
 
 def _on_reviewer_did_answer_card(reviewer: Any, card: Any, ease: int) -> None:
@@ -686,6 +1089,9 @@ def _sync_home_buttons_theme() -> None:
 def _on_theme_changed() -> None:
     if _browser_dock is not None:
         _browser_dock.apply_theme()
+    if _chat is not None:
+        _chat.apply_theme()
+    _sync_ai_button()
     _sync_home_buttons_theme()
 
 
@@ -1024,15 +1430,26 @@ def _init() -> None:
     answer_hook = getattr(gui_hooks, "reviewer_did_answer_card", None)
     if answer_hook is not None and hasattr(answer_hook, "append"):
         answer_hook.append(_on_reviewer_did_answer_card)
+    show_question_hook = getattr(gui_hooks, "reviewer_did_show_question", None)
+    if show_question_hook is not None and hasattr(show_question_hook, "append"):
+        show_question_hook.append(_on_reviewer_did_show_question)
+    show_answer_hook = getattr(gui_hooks, "reviewer_did_show_answer", None)
+    if show_answer_hook is not None and hasattr(show_answer_hook, "append"):
+        show_answer_hook.append(_on_reviewer_did_show_answer)
     theme_hook = getattr(gui_hooks, "theme_did_change", None)
     if theme_hook is not None and hasattr(theme_hook, "append"):
         theme_hook.append(_on_theme_changed)
     close_hook = getattr(gui_hooks, "profile_will_close", None)
     if close_hook is not None and hasattr(close_hook, "append"):
         close_hook.append(_stop_chrome_bridge)
+        close_hook.append(_save_layout_on_close)
     profile_open_hook = getattr(gui_hooks, "profile_did_open", None)
     if profile_open_hook is not None and hasattr(profile_open_hook, "append"):
         profile_open_hook.append(_sync_revlog_missed)
+        profile_open_hook.append(_restore_chat)
+    state_hook = getattr(gui_hooks, "state_did_change", None)
+    if state_hook is not None and hasattr(state_hook, "append"):
+        state_hook.append(_on_state_did_change)
     sync_done_hook = getattr(gui_hooks, "sync_did_finish", None)
     if sync_done_hook is not None and hasattr(sync_done_hook, "append"):
         sync_done_hook.append(_sync_revlog_missed)
