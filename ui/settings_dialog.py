@@ -26,7 +26,7 @@ from aqt.qt import (
 )
 from aqt.utils import openLink, showInfo, showWarning
 
-from ..core.ai_search import DEFAULT_GEMINI_MODEL, GEMINI_KEY_URL, GEMINI_MODELS, normalize_model
+from ..core.ai_search import DEFAULT_GEMINI_MODEL, GEMINI_KEY_URL, model_choices, normalize_model
 from ..core.chat_layouts import CHAT_LAYOUTS, normalize_layout
 from ..core.credential_store import (
     backend_name,
@@ -598,12 +598,9 @@ class SettingsDialog(QDialog):
         form.addRow("API key:", self._gemini_key)
 
         self._gemini_model = QComboBox()
-        for model_id, label in GEMINI_MODELS:
-            self._gemini_model.addItem(label, model_id)
         current_model = normalize_model(str(self._config.get("gemini_model", DEFAULT_GEMINI_MODEL)))
-        if self._gemini_model.findData(current_model) < 0:
-            # Keep a model that was set by hand in config.json.
-            self._gemini_model.addItem(f"{current_model} (custom)", current_model)
+        for model_id, label in model_choices(current_model):
+            self._gemini_model.addItem(label, model_id)
         self._gemini_model.setCurrentIndex(self._gemini_model.findData(current_model))
         form.addRow("Model:", self._gemini_model)
 
@@ -648,6 +645,12 @@ class SettingsDialog(QDialog):
     def show_ai_tab(self) -> None:
         self._tabs.setCurrentWidget(self._ai_tab)
         self._gemini_key.setFocus()
+
+    def set_gemini_model(self, model: str) -> None:
+        """Follow a model picked in the chat pane, so saving Settings doesn't undo it."""
+        index = self._gemini_model.findData(model)
+        if index >= 0:
+            self._gemini_model.setCurrentIndex(index)
 
     def _show_gemini_key_state(self, saved: bool) -> None:
         self._gemini_key.clear()

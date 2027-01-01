@@ -35,6 +35,9 @@ class TestUWorldScripts(unittest.TestCase):
         self.assertIn("const AUTO_ENABLED = true;", enabled_js)
         self.assertIn("const AUTO_ENABLED = false;", disabled_js)
         self.assertIn("window.__uwlibCollapseSidebars", enabled_js)
+        # The header button works even with auto-collapse off.
+        self.assertIn("window.__uwlibToggleSidebars", enabled_js)
+        self.assertIn("window.__uwlibToggleSidebars", disabled_js)
         self.assertIn(r"uworld\.com", enabled_js)
         self.assertIn("btn-articles-articlessearch-menu", enabled_js)
         self.assertIn("articles-library-left-nav-toggle", enabled_js)

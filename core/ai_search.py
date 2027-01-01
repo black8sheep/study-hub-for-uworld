@@ -149,6 +149,18 @@ def model_name(model: str) -> str:
     return dict(GEMINI_MODELS).get(model_id, model_id).split(" — ")[0]
 
 
+def short_model_name(model: str) -> str:
+    """Return the name without "Gemini", for narrow places, e.g. "3.8 Flash"."""
+    return model_name(model).removeprefix("Gemini ")
+
+
+def model_choices(current: str) -> list[tuple[str, str]]:
+    """Return (model ID, label) for every model, plus the current one if it was set by hand."""
+    current = normalize_model(current)
+    custom = [] if current in dict(GEMINI_MODELS) else [(current, f"{current} (custom)")]
+    return [*GEMINI_MODELS, *custom]
+
+
 def recent_turns(turns: list[Turn]) -> list[Turn]:
     """Limit how much of a long conversation is re-sent with each question."""
     recent = turns[-MAX_TURNS_SENT:]

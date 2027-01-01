@@ -10,15 +10,21 @@ from aqt.qt import (
     QAbstractButton,
     QAction,
     QApplication,
+    QColor,
     QDockWidget,
     QEvent,
     QHBoxLayout,
+    QIcon,
     QInputDialog,
     QLabel,
     QLineEdit,
     QMenu,
+    QPainter,
+    QPen,
+    QPixmap,
     QProgressBar,
     QPushButton,
+    QRectF,
     QSize,
     Qt,
     QTextBrowser,
@@ -77,7 +83,9 @@ from ..core.uworld_scripts import (
 from .create_test_dialog import CreateTestDialog
 from .find_cards_dialog import FindCardsDialog
 from ..core.text_scale import normalize_scale, scale_fonts
-from .theme import build_sidebar_qss, get_tokens
+from .header_bar import BAR_GAP, BAR_MARGINS, BAR_SPACING, FitBar, PaneTabs
+from .header_bar import icon_btn, make_pill_group, popup_menu, seg_btn, set_active, style_pane_tabs
+from .theme import build_dock_tabs_qss, build_sidebar_qss, get_tokens
 
 # Import QtWebEngine gracefully (supports both PyQt6 and PyQt5 Anki builds).
 _WEBENGINE_AVAILABLE = False
@@ -127,69 +135,32 @@ def _enable_web_setting(settings_obj: object, attr_name: str, value: bool) -> No
             pass
 
 
-def _make_pill_group(parent: QWidget) -> tuple[QWidget, QHBoxLayout]:
-    group = QWidget(parent)
-    group.setObjectName("uwlib_pill_group")
-    layout = QHBoxLayout(group)
-    layout.setContentsMargins(2, 2, 2, 2)
-    layout.setSpacing(1)
-    return group, layout
+def _make_sidebar_toggle_icon(color_hex: str) -> QIcon:
+    """Paint a crisp Safari-style sidebar toggle icon matching the active theme."""
+    pix = QPixmap(36, 36)
+    pix.setDevicePixelRatio(2.0)
+    pix.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pix)
+    try:
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        fg = QColor(color_hex)
+        fill = QColor(fg)
+        fill.setAlpha(46)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(fill)
+        painter.drawRoundedRect(QRectF(2.0, 3.0, 5.5, 12.0), 1.5, 1.5)
 
-
-class _FitBar(QWidget):
-    """One-line bar that hides its least important items instead of wrapping or widening the pane."""
-
-    def __init__(self, parent: QWidget, name: str) -> None:
-        super().__init__(parent)
-        self.setObjectName(name)
-        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        self.row = QHBoxLayout(self)
-        self._items: list[tuple[QWidget, Callable[[], int]]] = []
-        self._unwanted: set[QWidget] = set()
-
-    def set_items(self, items: list[tuple[QWidget, Callable[[], int] | None]]) -> None:
-        """List the items, most important first, each with a way to measure it if it isn't its size hint."""
-        self._items = [(widget, measure or self._measure(widget)) for widget, measure in items]
-        for button in self.findChildren(QAbstractButton):
-            # Otherwise macOS spaces buttons by a smaller outline than they draw, so they can overlap.
-            button.setAttribute(Qt.WidgetAttribute.WA_LayoutUsesWidgetRect, True)
-        self._unwanted = set()
-        self.fit()
-
-    @staticmethod
-    def _measure(widget: QWidget) -> Callable[[], int]:
-        return lambda: widget.sizeHint().width()
-
-    def set_wanted(self, widget: QWidget, wanted: bool) -> None:
-        """Say whether an item applies right now. It still shows only if there's room."""
-        (self._unwanted.discard if wanted else self._unwanted.add)(widget)
-        self.fit()
-
-    def fit(self) -> None:
-        margins = self.row.contentsMargins()
-        room = self.width() - margins.left() - margins.right()
-        for widget, measure in self._items:
-            show = widget not in self._unwanted
-            if show:
-                widget.ensurePolished()
-                needed = measure() + self.row.spacing()
-                show = needed <= room + self.row.spacing()
-                if show:
-                    room -= needed
-            if widget.isHidden() == show:
-                widget.setVisible(show)
-
-    def minimumSizeHint(self) -> QSize:  # type: ignore[override]
-        return QSize(0, super().minimumSizeHint().height())
-
-    def resizeEvent(self, event) -> None:  # type: ignore[override]
-        super().resizeEvent(event)
-        self.fit()
-
-    def event(self, event) -> bool:  # type: ignore[override]
-        if event.type() == QEvent.Type.LayoutRequest:
-            self.fit()  # A label changed length, for example "Find Cards #15864".
-        return super().event(event)
+        pen = QPen(fg, 1.45)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        painter.setPen(pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawRoundedRect(QRectF(1.75, 2.75, 14.5, 12.5), 2.6, 2.6)
+        painter.drawLine(7, 3, 7, 15)
+        painter.drawLine(4, 6, 5, 6)
+        painter.drawLine(4, 9, 5, 9)
+    finally:
+        painter.end()
+    return QIcon(pix)
 
 
 class _SafeWebEnginePage(QWebEnginePage if _WEBENGINE_AVAILABLE else object):  # type: ignore[misc]
@@ -257,6 +228,7 @@ class UWorldBrowserDock(QDockWidget):
         on_count_cards: Callable[[str], int | None] | None = None,
         on_ask_ai: Callable[[str], None] | None = None,
         on_toggle_chat: Callable[[], None] | None = None,
+        on_show_chat: Callable[[], None] | None = None,
         on_tools_toggled: Callable[[bool], None] | None = None,
         on_open_convert_set: Callable[..., None] | None = None,
         on_save_create_test_defaults: Callable[[dict[str, object]], None] | None = None,
@@ -282,8 +254,10 @@ class UWorldBrowserDock(QDockWidget):
         self._on_count_cards = on_count_cards
         self._on_ask_ai = on_ask_ai
         self._on_toggle_chat = on_toggle_chat
+        self._on_show_chat = on_show_chat
         self._chat_open = False
         self._ai_btn: QPushButton | None = None
+        self._panes_side_by_side = False
         self._on_tools_toggled = on_tools_toggled
         self._on_open_convert_set = on_open_convert_set
         self._on_save_create_test_defaults = on_save_create_test_defaults
@@ -331,7 +305,6 @@ class UWorldBrowserDock(QDockWidget):
         self._build_ui()
         self.apply_theme()
         self.topLevelChanged.connect(self._on_top_level_changed)
-        self.setMinimumWidth(360)
         self._sync_chrome_for_state()
         self._update_width_pills()
 
@@ -342,16 +315,22 @@ class UWorldBrowserDock(QDockWidget):
         root_layout.setContentsMargins(0, 0, 0, 0)
         root_layout.setSpacing(0)
 
-        # 1. Top bar: only the core controls. Everything else is in the tools row and the ⋯ menu.
-        self._top_bar = _FitBar(self._root, "uwlib_toolbar_bar")
-        toolbar = self._top_bar.row
-        toolbar.setContentsMargins(8, 3, 8, 3)
-        toolbar.setSpacing(6)
+        self._tabs: PaneTabs | None = None
+        if self._on_show_chat is not None:
+            self._tabs = PaneTabs(self._root, "UHub", self._on_show_chat)
+            root_layout.addWidget(self._tabs)
 
-        nav_group, nav_row = _make_pill_group(self._top_bar)
-        self._back_btn = self._icon_btn("‹", "Back", self._go_back, nav_group)
-        self._fwd_btn = self._icon_btn("›", "Forward", self._go_forward, nav_group)
-        self._refresh_btn = self._icon_btn("↻", "Reload page", self._reload_page, nav_group)
+        # 1. Top bar: only the core controls. Everything else is in the tools row and the ⋯ menu.
+        self._top_bar = FitBar(self._root, "uwlib_toolbar_bar")
+        toolbar = self._top_bar.row
+        toolbar.setContentsMargins(*BAR_MARGINS)
+        toolbar.setSpacing(BAR_SPACING)
+        self._top_bar.gap = BAR_GAP
+
+        nav_group, nav_row = make_pill_group(self._top_bar)
+        self._back_btn = icon_btn("‹", "Back", self._go_back, nav_group)
+        self._fwd_btn = icon_btn("›", "Forward", self._go_forward, nav_group)
+        self._refresh_btn = icon_btn("↻", "Reload page", self._reload_page, nav_group)
         for btn in (self._back_btn, self._fwd_btn, self._refresh_btn):
             nav_row.addWidget(btn)
         toolbar.addWidget(nav_group)
@@ -373,52 +352,49 @@ class UWorldBrowserDock(QDockWidget):
             self._ai_btn.clicked.connect(lambda _checked=False: self._on_toggle_chat())
             toolbar.addWidget(self._ai_btn)
 
-        size_group, size_row = _make_pill_group(self._top_bar)
-        presets = QWidget(size_group)  # Dropped first in a narrow pane. Full always stays.
-        preset_row = QHBoxLayout(presets)
-        preset_row.setContentsMargins(0, 0, 0, 0)
-        preset_row.setSpacing(1)
-        self._width_50_btn = self._seg_btn(
-            "50%", "Set pane width to 50% of Anki", lambda: self.set_dock_ratio(0.50, persist=True), presets
+        size_group, size_row = make_pill_group(self._top_bar)
+        self._width_50_btn = seg_btn(
+            "50%", "Set pane width to 50% of Anki", lambda: self.set_dock_ratio(0.50, persist=True), size_group
         )
-        self._width_65_btn = self._seg_btn(
-            "65%", "Expand pane width to 65% of Anki", lambda: self.set_dock_ratio(0.65, persist=True), presets
+        self._width_65_btn = seg_btn(
+            "65%", "Expand pane width to 65% of Anki", lambda: self.set_dock_ratio(0.65, persist=True), size_group
         )
-        preset_row.addWidget(self._width_50_btn)
-        preset_row.addWidget(self._width_65_btn)
-        size_row.addWidget(presets)
-        self._width_full_btn = self._seg_btn(
+        self._width_full_btn = seg_btn(
             "Full", "Expand UHub full-screen for QBank blocks", self.toggle_full_mode, size_group
         )
-        size_row.addWidget(self._width_full_btn)
+        for btn in (self._width_50_btn, self._width_65_btn, self._width_full_btn):
+            size_row.addWidget(btn)
         toolbar.addWidget(size_group)
 
-        util_group, util_row = _make_pill_group(self._top_bar)
-        self._tools_btn = self._icon_btn("▾", "", lambda: self.set_tools_open(self._tools_bar.isHidden()), util_group)
-        self._more_btn = self._icon_btn("⋯", "All tools and settings", self._show_more_menu, util_group)
+        util_group, util_row = make_pill_group(self._top_bar)
+        self._sidebars_btn = icon_btn(
+            "", "Close or reopen UWorld's side menus and figures panel", self._on_toggle_sidebars_clicked, util_group
+        )
+        self._sidebars_btn.setAccessibleName("Toggle UWorld side menus")
+        self._sidebars_btn.setIconSize(QSize(15, 15))
+        self._tools_btn = icon_btn("▾", "", lambda: self.set_tools_open(self._tools_bar.isHidden()), util_group)
+        self._more_btn = icon_btn("⋯", "All tools and settings", self._show_more_menu, util_group)
         self._close_btn = QToolButton(util_group)
         self._close_btn.setText("×")
         self._close_btn.setProperty("class", "uwlib_close_btn")
         self._close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._close_btn.setToolTip("Hide UHub (Ctrl+Shift+U)")
         self._close_btn.clicked.connect(self.hide)
-        for btn in (self._tools_btn, self._more_btn, self._close_btn):
+        for btn in (self._sidebars_btn, self._tools_btn, self._more_btn, self._close_btn):
             util_row.addWidget(btn)
         toolbar.addWidget(util_group)
 
-        always: list[QWidget] = [util_group, nav_group]
+        # Pane size comes first: in a narrow pane it's the way back to a wider one. Both it and
+        # the menu fit at the minimum width, and the menu lists whatever gets dropped.
+        bar_items: list[QWidget] = [size_group, util_group]
         if self._ai_btn is not None:
-            always.append(self._ai_btn)
-        self._top_bar.set_items(
-            [(widget, None) for widget in always]
-            + [
-                (size_group, lambda: self._width_full_btn.sizeHint().width() + 4),
-                (presets, None),
-                (self._qid_btn, None),
-            ]
-        )
+            bar_items.append(self._ai_btn)
+        bar_items += [nav_group, self._qid_btn]
+        self._top_bar.set_items([(widget, None) for widget in bar_items])
+        self._essential_groups = (size_group, util_group)
         self._show_card_qids()
         root_layout.addWidget(self._top_bar)
+        self.set_tabs_visible(True, side_by_side=False)  # Until Gemini is open too
 
         # 2. Gradient hairline progress bar
         self._progress = QProgressBar(self._root)
@@ -430,7 +406,7 @@ class UWorldBrowserDock(QDockWidget):
         root_layout.addWidget(self._progress)
 
         # 3. Tools row, closed until asked for. What doesn't fit is still in the ⋯ menu.
-        self._tools_bar = _FitBar(self._root, "uwlib_bookmark_bar")
+        self._tools_bar = FitBar(self._root, "uwlib_bookmark_bar")
         self._tools_bar.row.setContentsMargins(8, 3, 8, 3)
         self._tools_bar.row.setSpacing(6)
 
@@ -441,13 +417,13 @@ class UWorldBrowserDock(QDockWidget):
         self._url_bar.setMinimumWidth(130)
         self._url_bar.returnPressed.connect(self._on_address_submitted)
 
-        self._zoom_group, zoom_row = _make_pill_group(self._tools_bar)
+        self._zoom_group, zoom_row = make_pill_group(self._tools_bar)
         self._zoom_label = QLabel(f"{int(round(self._zoom_factor * 100))}%", self._zoom_group)
         self._zoom_label.setObjectName("uwlib_zoom_label")
         self._zoom_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        zoom_row.addWidget(self._icon_btn("−", "Zoom out", lambda: self._zoom_by(-0.1), self._zoom_group))
+        zoom_row.addWidget(icon_btn("−", "Zoom out", lambda: self._zoom_by(-0.1), self._zoom_group))
         zoom_row.addWidget(self._zoom_label)
-        zoom_row.addWidget(self._icon_btn("+", "Zoom in", lambda: self._zoom_by(0.1), self._zoom_group))
+        zoom_row.addWidget(icon_btn("+", "Zoom in", lambda: self._zoom_by(0.1), self._zoom_group))
 
         self.refresh_bookmarks()
         root_layout.addWidget(self._tools_bar)
@@ -531,22 +507,6 @@ class UWorldBrowserDock(QDockWidget):
         self._update_nav_buttons()
         self.setWidget(self._root)
 
-    def _icon_btn(
-        self, label: str, tip: str, callback: Callable[[], None], parent: QWidget
-    ) -> QToolButton:
-        btn = QToolButton(parent)
-        btn.setText(label)
-        btn.setToolTip(tip)
-        btn.setProperty("class", "uwlib_icon_btn")
-        btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn.clicked.connect(callback)
-        return btn
-
-    def _seg_btn(self, label: str, tip: str, callback: Callable[[], None], parent: QWidget) -> QToolButton:
-        btn = self._icon_btn(label, tip, callback, parent)
-        btn.setProperty("class", "uwlib_seg_btn")
-        return btn
-
     def set_tools_open(self, is_open: bool, save: bool = True) -> None:
         """Show or hide the tools row, remembering the choice."""
         self._tools_bar.setVisible(is_open)
@@ -573,7 +533,24 @@ class UWorldBrowserDock(QDockWidget):
         self._applied_style = (new_tokens.is_dark, scale)
         self._tokens = new_tokens
         self._root.setStyleSheet(scale_fonts(build_sidebar_qss(self._tokens), scale))
+        if self._tabs is not None:
+            style_pane_tabs(self._tabs, build_dock_tabs_qss(self._tokens))
+        self._sidebars_btn.setIcon(_make_sidebar_toggle_icon(self._tokens.text))
         self._update_width_pills()
+        self._fit_minimum_width()
+
+    def _fit_minimum_width(self) -> None:
+        """Keep the pane wide enough for the size and menu buttons at any text size."""
+        for button in self._top_bar.findChildren(QAbstractButton):
+            button.ensurePolished()
+        self._top_bar.set_control_height(normalize_scale(self._get_config().get("font_scale")))
+        row = self._top_bar.row
+        margins = row.contentsMargins()
+        needed = margins.left() + margins.right() + row.spacing() + BAR_GAP + 2  # The dock's own edges
+        for group in self._essential_groups:
+            group.layout().invalidate()
+            needed += group.sizeHint().width()
+        self.setMinimumWidth(max(360, needed))
 
     def _set_status(self, message: str, state: str = "ok") -> None:
         if not hasattr(self, "_status_dot") or not hasattr(self, "_status_label"):
@@ -601,11 +578,7 @@ class UWorldBrowserDock(QDockWidget):
             (self._width_65_btn, is_65),
             (self._width_full_btn, is_full),
         ):
-            btn.setProperty("active", "true" if active else "false")
-            style = btn.style()
-            if style is not None:
-                style.unpolish(btn)
-                style.polish(btn)
+            set_active(btn, active)
 
     def toggle_full_mode(self) -> None:
         """Toggle distraction-free full-screen QBank mode inside UHub."""
@@ -766,11 +739,26 @@ class UWorldBrowserDock(QDockWidget):
         if self.isFloating():
             self.setFloating(False)
             self._sync_chrome_for_state()
+            self.raise_()  # Sharing a tab group with Gemini, it would come back behind that tab.
         self._ensure_comfortable_anki_width()
         self._apply_dock_width()
         QTimer.singleShot(60, self._apply_dock_width)
         if persist and self._on_width_ratio_changed is not None:
             self._on_width_ratio_changed(clamped)
+        if persist or leaving_full:
+            QTimer.singleShot(300, self._report_width)  # After the chat layout settles.
+
+    def _report_width(self) -> None:
+        """Show the new width, or say that the card and Gemini leave too little room for it."""
+        if self.isFloating() or self.visibleRegion().isEmpty():
+            return
+        share = self.width() / max(1, self._main_window.width())
+        if share < self._width_ratio - 0.03:
+            self._set_status(
+                f"{self._width_ratio:.0%} doesn't fit in this layout, so UHub is at {share:.0%}.", "ok"
+            )
+        else:
+            self._set_status(f"UHub is at {share:.0%} of the window.", "ok")
 
     def _ensure_comfortable_anki_width(self) -> None:
         """Gently widen Anki's single window if too narrow for flashcards + UWorld together."""
@@ -926,6 +914,18 @@ class UWorldBrowserDock(QDockWidget):
             self._web_view.setZoomFactor(self._zoom_factor)
         if persist and self._on_zoom_changed is not None:
             self._on_zoom_changed(self._zoom_factor)
+
+    def set_tabs_visible(self, visible: bool, side_by_side: bool) -> None:
+        """Show the UHub / Gemini tabs here while Gemini isn't docked too.
+
+        The AI button shows only when the panes are side by side. Otherwise there are tabs, here or
+        Qt's own, and it would be a second way to do the same thing.
+        """
+        if self._tabs is not None:
+            self._tabs.setVisible(visible)
+            self._panes_side_by_side = side_by_side
+            if self._ai_btn is not None:
+                self._top_bar.set_wanted(self._ai_btn, side_by_side)
 
     def set_chat_open(self, is_open: bool) -> None:
         """Show on the AI button whether the chat pane is open."""
@@ -1087,6 +1087,12 @@ class UWorldBrowserDock(QDockWidget):
         _add(menu, "Open in Default Browser", self._open_current_external)
 
         menu.addSeparator()
+        if self._back_btn.parentWidget().isHidden():  # No room for them in the top bar.
+            _add(menu, "Back", self._go_back)
+            _add(menu, "Forward", self._go_forward)
+            _add(menu, "Reload Page", self._reload_page)
+        if self._ai_btn is not None and self._ai_btn.isHidden() and self._panes_side_by_side:
+            _add(menu, "Show or Hide AI Chat", self._on_toggle_chat)
         size = _submenu("Pane Size")
         _add(size, "50%", lambda: self.set_dock_ratio(0.50, persist=True))
         _add(size, "65%", lambda: self.set_dock_ratio(0.65, persist=True))
@@ -1104,14 +1110,7 @@ class UWorldBrowserDock(QDockWidget):
         return menu
 
     def _show_more_menu(self) -> None:
-        self._popup_menu(self._build_more_menu(), self._more_btn)
-
-    def _popup_menu(self, menu: QMenu, button: QWidget) -> None:
-        """Open a menu under a button, lined up with its right edge."""
-        pos = button.mapToGlobal(button.rect().bottomRight())
-        pos.setX(pos.x() - menu.sizeHint().width())
-        menu.exec(pos)
-        menu.deleteLater()
+        popup_menu(self._build_more_menu(), self._more_btn)
 
     def _update_find_cards_btn_label(self) -> None:
         if not hasattr(self, "_find_cards_btn"):
@@ -1139,7 +1138,7 @@ class UWorldBrowserDock(QDockWidget):
         menu = QMenu(self)
         menu.setObjectName("uwlib_create_test_menu")
         self._fill_find_cards_menu(menu)
-        self._popup_menu(menu, self._find_cards_menu_btn)
+        popup_menu(menu, self._find_cards_menu_btn)
 
     def _fill_find_cards_menu(self, menu: QMenu) -> None:
 
@@ -1403,7 +1402,7 @@ class UWorldBrowserDock(QDockWidget):
         menu = QMenu(self)
         menu.setObjectName("uwlib_create_test_menu")
         self._fill_create_test_menu(menu)
-        self._popup_menu(menu, self._create_test_btn)
+        popup_menu(menu, self._create_test_btn)
 
     def _fill_create_test_menu(self, menu: QMenu) -> None:
         counts = self._tracker.counts()
@@ -1837,7 +1836,7 @@ class UWorldBrowserDock(QDockWidget):
             return
         url_str = self._web_view.url().toString()
         if is_live_library_url(url_str):
-            self.collapse_uworld_sidebars()
+            self._toggle_library_sidebars()
             return
         js = (
             "(() => {"
@@ -1852,6 +1851,25 @@ class UWorldBrowserDock(QDockWidget):
                 self._set_status("Toggled UWorld sidebar menu.", "ok")
             else:
                 self._set_status("No UWorld sidebar menu on this page.", "ok")
+
+        self._web_view.page().runJavaScript(js, _on_toggled)
+
+    def _toggle_library_sidebars(self) -> None:
+        """Close every open Medical Library sidebar, or reopen the ones closed last."""
+        js = "typeof window.__uwlibToggleSidebars === 'function' ? window.__uwlibToggleSidebars() : { skipped: true }"
+
+        def _on_toggled(result: object) -> None:
+            if not isinstance(result, dict) or result.get("skipped"):
+                self._set_status("UWorld is still loading. Try again in a moment.", "ok")
+            elif "opened" in result:
+                if result.get("galleryShown"):
+                    self._update_figures_btn_label(False)
+                self._set_status(
+                    "Sidebars reopened." if result["opened"] else "No UWorld sidebars on this page.", "ok"
+                )
+            else:
+                self._update_figures_btn_label(bool(result.get("galleryHidden")))
+                self._set_status("Sidebars closed.", "ok")
 
         self._web_view.page().runJavaScript(js, _on_toggled)
 
@@ -1947,13 +1965,31 @@ class UWorldBrowserDock(QDockWidget):
             if existing is not None and not existing.isNull():
                 scripts.remove(existing)
 
-    def _apply_dock_width(self) -> None:
+    def settle_docked_width(self, tries: int = 4) -> None:
+        """Make Qt place the pane again after docking.
+
+        It can leave the pane at its floating size, covering the card. It also ignores a resize to
+        the width it thinks the pane already has, and can lose one that comes mid-animation.
+        """
+        self._apply_dock_width(offset=-20)
+        QTimer.singleShot(60, self._apply_dock_width)
+        if tries > 1:
+            QTimer.singleShot(260, lambda: self._is_settled() or self.settle_docked_width(tries - 1))
+
+    def _is_settled(self) -> bool:
+        if self.isFloating() or not self.isVisible():
+            return True
+        return abs(self.width() - self._target_width()) <= 3 and self.height() <= self._main_window.height()
+
+    def _target_width(self) -> int:
+        total_w = max(800, self._main_window.width())
+        max_allowed = max(420, total_w - 360)
+        return min(max(420, int(round(total_w * self._width_ratio))), max_allowed)
+
+    def _apply_dock_width(self, offset: int = 0) -> None:
         if self.isFloating() or not self.isVisible():
             return
-        total_w = max(800, self._main_window.width())
-        target_w = max(420, int(round(total_w * self._width_ratio)))
-        max_allowed = max(420, total_w - 360)
-        target_w = min(target_w, max_allowed)
+        target_w = self._target_width() + offset
         resize_docks = getattr(self._main_window, "resizeDocks", None)
         if callable(resize_docks):
             try:

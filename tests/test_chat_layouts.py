@@ -30,6 +30,26 @@ class TestChatLayouts(unittest.TestCase):
         crowded = {"three_column": {"uworld": 0.8, "gemini": 0.8}}
         self.assertEqual(cl.sizes_for("three_column", crowded), cl.DEFAULT_SIZES["three_column"])
 
+    def test_uworld_width_buttons_set_usable_sizes(self) -> None:
+        for ratio in (0.5, 0.65):
+            self.assertEqual(cl.sizes_with_uworld_width("right_half", ratio, {}), {"gemini": ratio})
+            self.assertEqual(
+                cl.sizes_with_uworld_width("uworld_left_gemini_right", ratio, {}), {"gemini": round(1 - ratio, 3)}
+            )
+            sizes = cl.sizes_with_uworld_width("three_column", ratio, {})
+            self.assertEqual(sizes["uworld"], ratio)
+            # The saved sizes must be read back as they are, not replaced by the defaults.
+            self.assertEqual(cl.sizes_for("three_column", {"three_column": sizes}), sizes)
+        for layout in cl.LAYOUTS_WITH_UWORLD_WIDTH:
+            self.assertEqual(cl.sizes_with_uworld_width(layout, 0.5, {}), {})
+
+    def test_gemini_size_buttons_set_usable_sizes(self) -> None:
+        for layout in cl.DEFAULT_SIZES:
+            for ratio in (0.5, 0.65):
+                sizes = cl.sizes_with_gemini_share(layout, ratio, {})
+                self.assertEqual(sizes["gemini"], ratio)
+                self.assertEqual(cl.sizes_for(layout, {layout: sizes}), sizes)
+
     def test_default_config_is_valid(self) -> None:
         cfg = json.loads((Path(__file__).parent.parent / "config.json").read_text())
         self.assertEqual(cfg["chat_layout"], cl.normalize_layout(cfg["chat_layout"]))

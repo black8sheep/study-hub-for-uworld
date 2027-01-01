@@ -46,7 +46,7 @@ Click **Create Test (N) ▾** to pick **Tutor/Timed**, **Review tab**, time wind
 
 ### 6. Ask Gemini (Optional)
 
-- Click **AI** in UHub's top bar, or highlight text and right-click → **Ask Gemini**. Add your key in **⚙ AI Settings**.
+- Click the **Gemini** tab, or highlight text and right-click → **Ask Gemini**. Add your key in **⋯ → AI Settings**.
 - **+ Card** includes the card you're on. Its images are sent only if you check **Images**.
 - **+ Lecture Note** condenses the chat into one short sentence and adds it to the card's **Lecture Notes** field.
 - Each new card starts a fresh chat. Follows Anki's light or dark theme.

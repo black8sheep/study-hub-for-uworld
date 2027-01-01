@@ -26,6 +26,9 @@ LAYOUTS_NEEDING_UWORLD = frozenset({UWORLD_LEFT_GEMINI_RIGHT, THREE_COLUMN})
 # Layouts where UWorld uses its normal width setting (dock_width_ratio).
 LAYOUTS_WITH_UWORLD_WIDTH = frozenset({LEFT_BOTTOM, BOTTOM_DRAWER})
 
+# Layouts where Gemini is a column. In the others it's sized by height.
+SIDE_LAYOUTS = frozenset({RIGHT_HALF, UWORLD_LEFT_GEMINI_RIGHT, THREE_COLUMN})
+
 # Share of the window, by width except for the drawer's height.
 # Below Card is sized by chat_panel_height instead.
 DEFAULT_SIZES: dict[str, dict[str, float]] = {
@@ -39,6 +42,26 @@ DEFAULT_SIZES: dict[str, dict[str, float]] = {
 def normalize_layout(value: Any) -> str:
     known = {name for name, _label, _tip in CHAT_LAYOUTS}
     return value if isinstance(value, str) and value in known else LEFT_BOTTOM
+
+
+def sizes_with_uworld_width(layout: str, ratio: float, saved: Any) -> dict[str, float]:
+    """Return a side-by-side layout's sizes with UWorld set to a share of the window."""
+    if layout == RIGHT_HALF:
+        return {"gemini": round(ratio, 3)}  # They share one side, so one width.
+    if layout == UWORLD_LEFT_GEMINI_RIGHT:
+        return {"gemini": round(1 - ratio, 3)}
+    if layout == THREE_COLUMN:
+        gemini = min(sizes_for(layout, saved)["gemini"], 0.89 - ratio)
+        return {"uworld": round(ratio, 3), "gemini": round(gemini, 3)}
+    return {}
+
+
+def sizes_with_gemini_share(layout: str, ratio: float, saved: Any) -> dict[str, float]:
+    """Return a dock layout's sizes with Gemini set to a share of the window."""
+    sizes = {**sizes_for(layout, saved), "gemini": round(ratio, 3)}
+    if layout == THREE_COLUMN:
+        sizes["uworld"] = round(min(sizes["uworld"], 0.89 - ratio), 3)
+    return sizes
 
 
 def sizes_for(layout: str, saved: Any) -> dict[str, float]:

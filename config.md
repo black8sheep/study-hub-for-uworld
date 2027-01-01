@@ -36,7 +36,7 @@
 - **bookmarks**: Quick-access pages shown in UHub's tools row and **⋯** menu (`label` + `url`).
 - **show_qid_badges**: Parse AnKing-style `#UWorld::*::[QID]` tags on the current card and show them in UHub's top bar. Click to copy. Hidden when the card has none.
 - **uhub_tools_open**: Whether UHub's tools row is open. Saved automatically when you use the **▾** button.
-- **gemini_model**: Gemini model used by right-click → **Ask Gemini** (defaults to `"gemini-3.5-flash-lite"`). Choose one in **Settings → AI**, or enter any other Gemini model ID here. Your API key is saved in the OS keychain through **Settings → AI**, never here.
+- **gemini_model**: Gemini model used by right-click → **Ask Gemini** (defaults to `"gemini-3.5-flash-lite"`). Choose one in **Settings → AI** or from the pane's model dropdown, or enter any other Gemini model ID here. Your API key is saved in the OS keychain through **Settings → AI**, never here.
 - **chat_layout**: Where the Ask Gemini pane sits: `"left_bottom"`, `"right_half"`, `"uworld_left_gemini_right"`, `"three_column"` or `"bottom_drawer"`. Change it from the pane's **Layout ▾** menu.
 - **chat_layout_sizes**: Saved automatically when you drag the dividers in each layout.
 - **chat_panel_height** / **chat_panel_state**: Saved automatically when you resize or collapse the Ask Gemini pane.

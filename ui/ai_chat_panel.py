@@ -7,6 +7,7 @@ import time
 from typing import Callable, NamedTuple
 
 from aqt.qt import (
+    QAbstractButton,
     QAction,
     QActionGroup,
     QApplication,
@@ -42,14 +43,30 @@ from ..core.ai_search import (
     GeminiAnswer,
     GeminiError,
     Turn,
+    model_choices,
     model_name,
+    normalize_model,
     prepare_markdown,
+    short_model_name,
 )
 from ..core.card_context import CardAttachment, card_badge, card_tooltip
-from ..core.chat_layouts import CHAT_LAYOUTS, COLLAPSIBLE_LAYOUTS, LEFT_BOTTOM
+from ..core.chat_layouts import CHAT_LAYOUTS, COLLAPSIBLE_LAYOUTS, LEFT_BOTTOM, SIDE_LAYOUTS
 from ..core.lecture_note import note_lines, note_markdown, note_turns
 from ..core.text_scale import normalize_scale, scale_fonts
-from .theme import build_ai_qss, build_settings_qss, get_tokens
+from .header_bar import (
+    BAR_GAP,
+    BAR_MARGINS,
+    BAR_SPACING,
+    FitBar,
+    PaneTabs,
+    icon_btn,
+    make_pill_group,
+    popup_menu,
+    seg_btn,
+    set_active,
+    style_pane_tabs,
+)
+from .theme import build_ai_qss, build_dock_tabs_qss, build_settings_qss, get_tokens
 
 CHAT_HIDDEN = "hidden"
 CHAT_OPEN = "open"
@@ -57,7 +74,7 @@ CHAT_COLLAPSED = "collapsed"
 
 MIN_PANEL_HEIGHT = 200
 MIN_PANEL_WIDTH = 290
-COMPACT_WIDTH = 470  # Below this, the header drops its extras.
+COMPACT_WIDTH = 470  # Below this, the card badge gets its own line.
 MAX_SIZE = 16777215  # Qt's "no limit"
 MIN_CARD_HEIGHT = 170  # Space always left for the card, toolbar and answer buttons.
 LINE_HEIGHT_PERCENT = 145
@@ -314,6 +331,10 @@ class AIChatPanel(QWidget):
         on_save_note: Callable[[int, list[str]], tuple[bool, str]],
         on_open_settings: Callable[[], None],
         get_model: Callable[[], str],
+        on_choose_model: Callable[[str], None],
+        on_show_uhub: Callable[[], None],
+        on_set_size: Callable[[float], None],
+        on_set_full: Callable[[bool], None],
         on_state_changed: Callable[[int, str], None],
         on_choose_layout: Callable[[str], None],
         on_leave: Callable[[], None],
@@ -334,11 +355,18 @@ class AIChatPanel(QWidget):
         self._note_problem = "Open a card first."  # Why a lecture note can't be saved, if it can't
         self._on_open_settings = on_open_settings
         self._get_model = get_model
+        self._on_choose_model = on_choose_model
+        self._on_show_uhub = on_show_uhub
+        self._on_set_size = on_set_size
+        self._on_set_full = on_set_full
+        self._wants_tabs = False  # UHub isn't in sight, and Qt isn't showing its own tabs.
+        self._is_full = False
         self._get_text_scale = get_text_scale
         self._text_scale = 1.0
         self._on_state_changed = on_state_changed
         self._on_choose_layout = on_choose_layout
         self._layout_name = LEFT_BOTTOM
+        self._model_padding = self._new_padding = 0  # Set by apply_theme()
         self._embedded = True  # In Anki's own layout, where the pane sets its own height.
         self._on_leave = on_leave
         self._get_card = get_card
@@ -389,34 +417,65 @@ class AIChatPanel(QWidget):
         self._handle = _ResizeHandle(self, self._drag, self._save_layout)
         outer.addWidget(self._handle)
 
-        self._header = QWidget(self)
-        header = QHBoxLayout(self._header)
-        header.setContentsMargins(14, 6, 10, 6)
-        header.setSpacing(7)
-        self._title = QLabel("Ask Gemini", self._header)
+        self._tabs = PaneTabs(self, "Gemini", self._on_show_uhub)
+        outer.addWidget(self._tabs)
+
+        # The same bar as UHub's, with Gemini's controls. What doesn't fit moves to the ⋯ menu.
+        self._header = FitBar(self, "uwlib_toolbar_bar")
+        header = self._header.row
+        header.setContentsMargins(*BAR_MARGINS)
+        header.setSpacing(BAR_SPACING)
+        self._title = QLabel("Ask Gemini", self._header)  # Only on the collapsed bar
         self._title.setProperty("class", "uwlib_ai_title")
-        header.addWidget(self._title)
-        self._model_lbl = _ElidedLabel(self._header, "uwlib_helper")
-        header.addWidget(self._model_lbl)
+        self._model_group, model_row = make_pill_group(self._header)
+        self._model_btn = icon_btn("", "", self._show_model_menu, self._model_group)
+        self._model_btn.setProperty("class", "uwlib_menu_btn")
+        self._model_btn.setAccessibleName("Gemini model")
+        model_row.addWidget(self._model_btn)
+        self._new_btn = self._chip("New Chat", "Start a new chat", lambda: self.start(""))
+        self._new_btn.setAccessibleName("New Chat")
+        for widget in (self._title, self._model_group):
+            header.addWidget(widget)
         header.addStretch(1)
-        self._new_btn = self._button("New Chat", lambda: self.start(""), small=True)
-        header.addWidget(self._new_btn)
-        self._layout_btn = self._button("Layout ▾", self._show_layout_menu, small=True)
-        header.addWidget(self._layout_btn)
-        self._settings_btn = self._button("⚙\ufe0e", self._on_open_settings, small=True)  # Text, not emoji
-        self._settings_btn.setToolTip("AI Settings")
-        self._settings_btn.setAccessibleName("AI Settings")
-        header.addWidget(self._settings_btn)
-        self._collapse_btn = self._button("", self._toggle_collapsed, small=True)
-        header.addWidget(self._collapse_btn)
-        hide_btn = self._button("✕", self.toggle, small=True)
-        hide_btn.setToolTip("Hide Ask Gemini (your chat is kept)")
-        header.addWidget(hide_btn)
+
+        self._size_group, size_row = make_pill_group(self._header)
+        self._size_btns = {
+            0.50: seg_btn("50%", "", lambda: self._on_set_size(0.50), self._size_group),
+            0.65: seg_btn("65%", "", lambda: self._on_set_size(0.65), self._size_group),
+        }
+        self._full_btn = seg_btn("Full", "", lambda: self._on_set_full(not self._is_full), self._size_group)
+        for btn in (*self._size_btns.values(), self._full_btn):
+            size_row.addWidget(btn)
+        self._layout_btn = self._chip("Layout ▾", "Move the Gemini pane", self._show_layout_menu)
+        util_group, util_row = make_pill_group(self._header)
+        self._more_btn = icon_btn("⋯", "All tools and settings", self._show_more_menu, util_group)
+        self._collapse_btn = icon_btn("", "", self._toggle_collapsed, util_group)
+        hide_btn = icon_btn("×", "Hide Ask Gemini (your chat is kept)", self.toggle, util_group)
+        hide_btn.setProperty("class", "uwlib_close_btn")
+        for btn in (self._collapse_btn, self._more_btn, hide_btn):
+            util_row.addWidget(btn)
+        for widget in (self._new_btn, self._size_group, self._layout_btn, util_group):
+            header.addWidget(widget)
+        for btn in self._header.findChildren(QAbstractButton):
+            btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)  # Space must not re-press it during reviews.
+        # Most important first. The first three always fit: see _fit_minimum_width().
+        self._essential_groups = (self._size_group, util_group)
+        self._header.set_items(
+            [
+                (widget, None)
+                for widget in (
+                    self._size_group, util_group, self._model_group,
+                    self._title, self._new_btn, self._layout_btn,
+                )
+            ]
+        )
+        self._header.gap = BAR_GAP
+        self._header.before_fit = self._fit_labels
         outer.addWidget(self._header)
 
         self._body = QWidget(self)
         body = QVBoxLayout(self._body)
-        body.setContentsMargins(12, 0, 12, 6)
+        body.setContentsMargins(12, 6, 12, 6)
         body.setSpacing(6)
         outer.addWidget(self._body, stretch=1)
 
@@ -566,8 +625,47 @@ class AIChatPanel(QWidget):
         self._sync_header()
         self._apply_height()
 
-    def _show_layout_menu(self) -> None:
+    def set_view(self, show_tabs: bool, is_full: bool) -> None:
+        """Show the UHub / Gemini tabs here while nothing else offers them."""
+        self._wants_tabs, self._is_full = show_tabs, is_full
+        self._sync_header()
+
+    def set_height(self, height: int) -> None:
+        """Set the preferred height below the card. A small window may show less."""
+        self._height = max(MIN_PANEL_HEIGHT, height)
+        self._apply_height()
+        self._save_layout()
+
+    def _show_model_menu(self) -> None:
+        menu = self._build_model_menu()
+        menu.exec(self._model_btn.mapToGlobal(self._model_btn.rect().bottomLeft()))
+        menu.deleteLater()
+
+    def _menu(self) -> QMenu:
         menu = QMenu(self)
+        menu.setObjectName("uwlib_create_test_menu")  # Styled like UHub's menus
+        return menu
+
+    def _build_model_menu(self) -> QMenu:
+        menu = self._menu()
+        group = QActionGroup(menu)
+        current = normalize_model(self._get_model())
+        for model_id, label in model_choices(current):
+            action = QAction(label, menu)
+            action.setCheckable(True)
+            action.setChecked(model_id == current)
+            action.triggered.connect(lambda _checked=False, choice=model_id: self._on_choose_model(choice))
+            group.addAction(action)
+            menu.addAction(action)
+        return menu
+
+    def _show_layout_menu(self) -> None:
+        menu = self._menu()
+        self._fill_layout_menu(menu)
+        menu.exec(self._layout_btn.mapToGlobal(self._layout_btn.rect().bottomLeft()))
+        menu.deleteLater()
+
+    def _fill_layout_menu(self, menu: QMenu) -> None:
         menu.setToolTipsVisible(True)
         group = QActionGroup(menu)
         for name, label, tip in CHAT_LAYOUTS:
@@ -578,25 +676,92 @@ class AIChatPanel(QWidget):
             action.triggered.connect(lambda _checked=False, choice=name: self._on_choose_layout(choice))
             group.addAction(action)
             menu.addAction(action)
-        menu.exec(self._layout_btn.mapToGlobal(self._layout_btn.rect().bottomLeft()))
-        menu.deleteLater()
+
+    def _show_more_menu(self) -> None:
+        popup_menu(self._build_more_menu(), self._more_btn)
+
+    def _build_more_menu(self) -> QMenu:
+        """Settings, plus whatever the header has no room for."""
+        menu = self._menu()
+        if self._new_btn.isHidden():
+            menu.addAction("New Chat").triggered.connect(lambda _checked=False: self.start(""))
+        if self._layout_btn.isHidden():
+            layouts = menu.addMenu("Layout")
+            layouts.setObjectName("uwlib_create_test_menu")
+            self._fill_layout_menu(layouts)
+        if not menu.isEmpty():
+            menu.addSeparator()
+        menu.addAction("AI Settings…").triggered.connect(lambda _checked=False: self._on_open_settings())
+        return menu
 
     def _sync_header(self) -> None:
         is_open = self._state == CHAT_OPEN
-        compact = self._is_compact()
         self._handle.setVisible(is_open and self._embedded)
-        self._model_lbl.setVisible(not compact)
-        self._new_btn.setVisible(is_open)
-        self._new_btn.setText("New" if compact else "New Chat")
-        self._collapse_btn.setVisible(self._layout_name in COLLAPSIBLE_LAYOUTS and self._uhub_open)
-        arrow = "▾" if is_open else "▴"
-        self._collapse_btn.setText(arrow if compact else f"{'Collapse' if is_open else 'Expand'} {arrow}")
+        self._tabs.setVisible(is_open and self._wants_tabs)
+        self._collapse_btn.setVisible(
+            self._layout_name in COLLAPSIBLE_LAYOUTS and self._uhub_open and not self._is_full
+        )
+        self._collapse_btn.setText("▾" if is_open else "▴")
         self._collapse_btn.setToolTip("Collapse to a slim bar" if is_open else "Expand")
-        # In the narrowest pane, the title gives way so that every button stays whole.
-        self._title.show()
-        header = self._header.layout()
-        header.invalidate()
-        self._title.setVisible(header.minimumSize().width() <= self.width())
+        self._model_btn.setToolTip(f"Model: {model_name(self._get_model())}. Click to change it.")
+        self._sync_size_buttons()
+        self._fit_minimum_width()
+        for widget in (self._size_group, self._model_group, self._new_btn, self._layout_btn):
+            self._header.set_wanted(widget, is_open)
+        self._header.set_wanted(self._title, not is_open)
+
+    def _sync_size_buttons(self) -> None:
+        by_width = self._layout_name in SIDE_LAYOUTS
+        window = self.window()
+        share = self.width() / max(1, window.width()) if by_width else self.height() / max(1, window.height())
+        for ratio, btn in self._size_btns.items():
+            set_active(btn, not self._is_full and abs(share - ratio) < 0.02)
+            btn.setToolTip(f"Make Gemini {ratio:.0%} of the window's {'width' if by_width else 'height'}")
+        set_active(self._full_btn, self._is_full)
+        self._full_btn.setText("Exit" if self._is_full else "Full")
+        self._full_btn.setToolTip("Leave full screen" if self._is_full else "Expand Gemini full-screen")
+
+    @staticmethod
+    def _padding(button: QAbstractButton) -> int:
+        """Return how much wider a button is than its text."""
+        return button.sizeHint().width() - button.fontMetrics().horizontalAdvance(button.text())
+
+    def _room_for_model(self, width: int) -> int:
+        """Return the space for the model's name once the size and menu buttons are in."""
+        left, _top, right, _bottom = BAR_MARGINS
+        others = sum(group.sizeHint().width() + BAR_SPACING for group in self._essential_groups)
+        return width - left - right - BAR_GAP - others - self._model_padding
+
+    def _fit_labels(self) -> bool:
+        """Shorten the labels to fit, and return whether any changed."""
+        before = (self._model_btn.text(), self._new_btn.text())
+        self._fit_model_name()
+        # "New Chat" shrinks to "+" before anything has to move to the menu.
+        # Work from the text, not from size hints, which can lag behind a label that just changed.
+        full = "New Chat"
+        wanted = self._header.wanted_width(excluding=(self._model_group, self._new_btn))
+        wanted += self._model_padding + self._model_btn.fontMetrics().horizontalAdvance(self._model_btn.text())
+        wanted += self._new_padding + self._new_btn.fontMetrics().horizontalAdvance(full)
+        label = full if wanted + 2 * BAR_SPACING <= self._header.width() else "+"
+        if label != self._new_btn.text():
+            self._new_btn.setText(label)
+        return before != (self._model_btn.text(), self._new_btn.text())
+
+    def _fit_model_name(self) -> None:
+        """Shorten a long model name, keeping its arrow, so the button never has to go."""
+        metrics = self._model_btn.fontMetrics()
+        arrow = " ▾"
+        room = self._room_for_model(self._header.width()) - metrics.horizontalAdvance(arrow) - 3
+        name = metrics.elidedText(short_model_name(self._get_model()), Qt.TextElideMode.ElideRight, max(0, room))
+        if self._model_btn.text() != name + arrow:
+            self._model_btn.setText(name + arrow)
+            self._model_group.layout().invalidate()
+
+    def _fit_minimum_width(self) -> None:
+        """Keep the pane wide enough for the size, menu and (shortened) model buttons at any text size."""
+        shortest = self._model_btn.fontMetrics().horizontalAdvance("3.5 F… ▾") + 5
+        needed = shortest - self._room_for_model(0)
+        self.setMinimumWidth(max(round(MIN_PANEL_WIDTH * max(1.0, self._text_scale)), needed))
 
     def resizeEvent(self, event) -> None:  # type: ignore[override]
         super().resizeEvent(event)
@@ -618,6 +783,8 @@ class AIChatPanel(QWidget):
             self._card_row.insertWidget(1, self._badge_box, 1)
 
     def set_state(self, state: str) -> None:
+        if self._is_full and state != CHAT_OPEN:
+            self._on_set_full(False)  # Put the pane back before hiding it.
         self._state = state
         self._body.setVisible(state == CHAT_OPEN)
         self._sync_header()
@@ -652,8 +819,14 @@ class AIChatPanel(QWidget):
         """Match Anki's current theme, keeping the conversation."""
         tokens = get_tokens(self)
         self._text_scale = normalize_scale(self._get_text_scale())
-        self.setMinimumWidth(round(MIN_PANEL_WIDTH * max(1.0, self._text_scale)))
         self.setStyleSheet(scale_fonts(build_settings_qss(tokens) + build_ai_qss(tokens), self._text_scale))
+        style_pane_tabs(self._tabs, build_dock_tabs_qss(tokens))
+        for button in self._header.findChildren(QAbstractButton):
+            button.ensurePolished()
+        self._header.set_control_height(self._text_scale)
+        # Measured once per style: if it varied with the label, fitting the label might never settle.
+        self._model_padding = self._padding(self._model_btn) + 4  # The pill's own margins
+        self._new_padding = self._padding(self._new_btn)
         self._input.ensurePolished()
         self._input.fit_height()
         for view in self.findChildren(_MessageView):
@@ -992,6 +1165,14 @@ class AIChatPanel(QWidget):
         btn.clicked.connect(lambda _checked=False: on_click())
         return btn
 
+    def _chip(self, label: str, tip: str, on_click: Callable[[], None]) -> QPushButton:
+        btn = QPushButton(label, self._header)
+        btn.setProperty("class", "uwlib_chip")
+        btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn.setToolTip(tip)
+        btn.clicked.connect(lambda _checked=False: on_click())
+        return btn
+
     def _add_card(self, css_class: str, markdown: bool = False) -> tuple[QFrame, _MessageView]:
         card = QFrame(self._scroll.widget())
         card.setProperty("class", css_class)
@@ -1065,7 +1246,7 @@ class AIChatPanel(QWidget):
         else:
             self._input.setPlaceholderText("Ask a follow-up…" if self._turns else "Ask anything…")
         self._send_btn.setEnabled((bool(length) or has_card) and not too_long and not self._busy)
-        self._model_lbl.setText(model_name(self._get_model()))
+        self._sync_header()
         if too_long:
             self._hint.setText(f"Too long: {length:,} of {MAX_QUESTION_CHARS:,} characters. Trim it to send.")
         else:

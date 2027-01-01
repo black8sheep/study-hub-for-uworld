@@ -124,14 +124,9 @@ def get_tokens(widget: QWidget | None = None) -> PaletteTokens:
     )
 
 
-def build_sidebar_qss(t: PaletteTokens) -> str:
-    """Return cohesive modern stylesheet for the docked UWorld browser container."""
+def build_header_qss(t: PaletteTokens) -> str:
+    """Styles for the top bar, shared by UHub and Gemini so the two always match."""
     return f"""
-    QWidget#uwlib_root {{
-      background: {t.surface};
-      border-left: 1px solid {t.border_strong};
-    }}
-
     QWidget#uwlib_toolbar_bar {{
       background: {t.surface_elevated};
       border-bottom: 1px solid {t.border};
@@ -150,9 +145,9 @@ def build_sidebar_qss(t: PaletteTokens) -> str:
       color: {t.text};
       font-size: 13px;
       font-weight: 600;
-      padding: 3px 6px;
-      min-width: 24px;
-      min-height: 24px;
+      padding: 1px 3px;
+      min-width: 20px;
+      min-height: 18px;
     }}
     QToolButton.uwlib_icon_btn:hover {{
       background: {t.hover_bg};
@@ -165,7 +160,6 @@ def build_sidebar_qss(t: PaletteTokens) -> str:
       color: {t.border_strong};
     }}
 
-
     QToolButton.uwlib_close_btn {{
       background: transparent;
       border: none;
@@ -173,9 +167,9 @@ def build_sidebar_qss(t: PaletteTokens) -> str:
       color: {t.text_muted};
       font-size: 15px;
       font-weight: 500;
-      padding: 2px 7px;
-      min-width: 24px;
-      min-height: 24px;
+      padding: 1px 3px;
+      min-width: 20px;
+      min-height: 18px;
     }}
     QToolButton.uwlib_close_btn:hover {{
       background: rgba(225, 29, 72, 0.14);
@@ -184,13 +178,13 @@ def build_sidebar_qss(t: PaletteTokens) -> str:
 
     QToolButton.uwlib_seg_btn {{
       background: transparent;
-      border: none;
+      border: 1px solid transparent;
       border-radius: 6px;
       color: {t.text_muted};
       font-size: 11px;
       font-weight: 600;
-      padding: 3px 7px;
-      min-height: 22px;
+      padding: 0px 3px;
+      min-height: 18px;
     }}
     QToolButton.uwlib_seg_btn:hover {{
       color: {t.text};
@@ -199,6 +193,72 @@ def build_sidebar_qss(t: PaletteTokens) -> str:
       background: {t.surface_elevated};
       color: {t.accent};
       border: 1px solid {t.border};
+    }}
+
+    QPushButton.uwlib_chip {{
+      background: {t.surface_subtle};
+      color: {t.text};
+      border: 1px solid {t.border};
+      border-radius: 9px;
+      padding: 3px 8px;
+      font-size: 11px;
+      font-weight: 600;
+    }}
+    QPushButton.uwlib_chip:checked {{
+      background: {t.accent_soft};
+      color: {t.accent};
+      border-color: {t.accent};
+    }}
+    QPushButton.uwlib_chip:hover {{
+      background: {t.accent_soft};
+      border-color: {t.accent};
+      color: {t.accent};
+    }}
+
+    QMenu#uwlib_create_test_menu {{
+      background: {t.surface_elevated};
+      color: {t.text};
+      border: 1px solid {t.border_strong};
+      border-radius: 10px;
+      padding: 5px;
+      font-size: 12px;
+    }}
+    QMenu#uwlib_create_test_menu::item {{
+      padding: 6px 14px;
+      border-radius: 6px;
+    }}
+    QMenu#uwlib_create_test_menu::item:selected {{
+      background: {t.accent_soft};
+      color: {t.accent};
+    }}
+    QMenu#uwlib_create_test_menu::separator {{
+      height: 1px;
+      background: {t.border};
+      margin: 4px 8px;
+    }}
+
+    QToolButton.uwlib_menu_btn {{
+      background: transparent;
+      border: none;
+      border-radius: 7px;
+      color: {t.text};
+      font-size: 11px;
+      font-weight: 600;
+      padding: 1px 3px;
+      min-height: 18px;
+    }}
+    QToolButton.uwlib_menu_btn:hover {{
+      background: {t.hover_bg};
+    }}
+    """
+
+
+def build_sidebar_qss(t: PaletteTokens) -> str:
+    """Return cohesive modern stylesheet for the docked UWorld browser container."""
+    return build_header_qss(t) + f"""
+    QWidget#uwlib_root {{
+      background: {t.surface};
+      border-left: 1px solid {t.border_strong};
     }}
 
     QLabel#uwlib_zoom_label {{
@@ -238,26 +298,6 @@ def build_sidebar_qss(t: PaletteTokens) -> str:
     QWidget#uwlib_bookmark_bar {{
       background: {t.surface_elevated};
       border-bottom: 1px solid {t.border};
-    }}
-
-    QPushButton.uwlib_chip {{
-      background: {t.surface_subtle};
-      color: {t.text};
-      border: 1px solid {t.border};
-      border-radius: 10px;
-      padding: 3px 10px;
-      font-size: 11px;
-      font-weight: 600;
-    }}
-    QPushButton.uwlib_chip:checked {{
-      background: {t.accent_soft};
-      color: {t.accent};
-      border-color: {t.accent};
-    }}
-    QPushButton.uwlib_chip:hover {{
-      background: {t.accent_soft};
-      border-color: {t.accent};
-      color: {t.accent};
     }}
 
     QWidget#uwlib_split_pill {{
@@ -320,28 +360,6 @@ def build_sidebar_qss(t: PaletteTokens) -> str:
     QPushButton#uwlib_create_test_btn:hover {{
       background: {t.accent_hover};
       border-color: {t.accent_hover};
-    }}
-
-    QMenu#uwlib_create_test_menu {{
-      background: {t.surface_elevated};
-      color: {t.text};
-      border: 1px solid {t.border_strong};
-      border-radius: 10px;
-      padding: 5px;
-      font-size: 12px;
-    }}
-    QMenu#uwlib_create_test_menu::item {{
-      padding: 6px 14px;
-      border-radius: 6px;
-    }}
-    QMenu#uwlib_create_test_menu::item:selected {{
-      background: {t.accent_soft};
-      color: {t.accent};
-    }}
-    QMenu#uwlib_create_test_menu::separator {{
-      height: 1px;
-      background: {t.border};
-      margin: 4px 8px;
     }}
 
     QPushButton#uwlib_qid_btn {{
@@ -599,7 +617,7 @@ def build_ai_qss(t: PaletteTokens) -> str:
     """Extra styles for the Ask Gemini pane, layered on the Settings stylesheet."""
     line = _solid(t.border, t.surface)
     strong_line = _solid(t.border_strong, t.surface)
-    return f"""
+    return build_header_qss(t) + f"""
     QWidget#uwlib_ai_panel {{
       background: {t.surface};
     }}
@@ -635,7 +653,7 @@ def build_ai_qss(t: PaletteTokens) -> str:
     }}
     QLabel.uwlib_ai_title {{
       color: {t.text};
-      font-size: 14px;
+      font-size: 12px;
       font-weight: 700;
     }}
     QLabel.uwlib_ai_intro {{

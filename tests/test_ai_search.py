@@ -359,5 +359,15 @@ class TestAiSearch(unittest.TestCase):
         self.assertEqual(turns[30].card, "")
 
 
+class TestModelChoices(unittest.TestCase):
+    def test_lists_every_model_and_keeps_a_custom_one(self) -> None:
+        self.assertEqual(ai_search.model_choices("gemini-helium"), list(ai_search.GEMINI_MODELS))
+        self.assertEqual(ai_search.model_choices("my-model")[-1], ("my-model", "my-model (custom)"))
+
+    def test_short_name(self) -> None:
+        self.assertEqual(ai_search.short_model_name("gemini-3.8-flash"), "3.8 Flash")
+        self.assertEqual(ai_search.short_model_name("my-model"), "my-model")
+
+
 if __name__ == "__main__":
     unittest.main()

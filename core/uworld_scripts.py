@@ -1018,6 +1018,7 @@ def build_auto_collapse_script(enabled: bool = True, hide_figures: bool = True) 
     seqTimer: null,
     hooked: false,
   };
+  STATE.lastClosed = STATE.lastClosed || {};  // What the toolbar button should reopen.
   window.__uwlibCollapseState = STATE;
 
   function isVisible(el) {
@@ -1437,6 +1438,7 @@ def build_auto_collapse_script(enabled: bool = True, hide_figures: bool = True) 
       if (isOuterSidebarOpen()) {
         const outerBtn = findOuterToggleButton();
         if (outerBtn && triggerClick(outerBtn)) {
+          STATE.lastClosed.outer = true;
           STATE.outerAttempted = true;
           STATE.busyUntil = Date.now() + 550;
           STATE.seqTimer = setTimeout(runSequentialAutoCollapse, 600);
@@ -1451,6 +1453,7 @@ def build_auto_collapse_script(enabled: bool = True, hide_figures: bool = True) 
       if (isLeftNavigatorOpen()) {
         const leftBtn = findLeftNavToggleButton();
         if (leftBtn && triggerClick(leftBtn)) {
+          STATE.lastClosed.inner = true;
           STATE.innerAttempted = true;
           STATE.busyUntil = Date.now() + 550;
           STATE.seqTimer = setTimeout(runSequentialAutoCollapse, 600);
@@ -1465,6 +1468,7 @@ def build_auto_collapse_script(enabled: bool = True, hide_figures: bool = True) 
 
     if (!STATE.galleryAttempted && AUTO_HIDE_FIGURES) {
       if (isGalleryOpen()) {
+        STATE.lastClosed.gallery = true;
         STATE.galleryAttempted = true;
         clickGalleryToggle(true, () => {
           centerMainContent();
@@ -1493,6 +1497,9 @@ def build_auto_collapse_script(enabled: bool = True, hide_figures: bool = True) 
     const rightOpenBefore = isGalleryOpen();
     const outerBtn = findOuterToggleButton();
     const leftBtn = findLeftNavToggleButton();
+    if (outerOpenBefore || innerOpenBefore || rightOpenBefore) {
+      STATE.lastClosed = { outer: outerOpenBefore, inner: innerOpenBefore, gallery: rightOpenBefore };
+    }
 
     let closedOuter = false;
     let closedInner = false;
@@ -1684,9 +1691,45 @@ def build_auto_collapse_script(enabled: bool = True, hide_figures: bool = True) 
       STATE.galleryAttempted = false;
       STATE.seqRetries = 0;
       STATE.busyUntil = 0;
+      STATE.lastClosed = {};
       startReadyWatcher();
     }
   }
+
+  function reopenSidebars() {
+    clearTimers();
+    const last = STATE.lastClosed;
+    STATE.lastClosed = {};
+    const leftBtn = findLeftNavToggleButton();
+    const outerBtn = findOuterToggleButton();
+    const nothingSaved = !last.outer && !last.inner && !last.gallery;
+    const wantInner = Boolean(leftBtn && (last.inner || nothingSaved));
+    const wantOuter = Boolean(outerBtn && (last.outer || (nothingSaved && !leftBtn)));
+    const wantGallery = Boolean(last.gallery && findGalleryToggleButton());
+    // Don't let auto-collapse close what was just asked for.
+    STATE.outerAttempted = true;
+    STATE.innerAttempted = true;
+    if (wantGallery) STATE.galleryAttempted = true;
+
+    // Inner menu first: the outer drawer shifts the positions used to tell whether it's open.
+    if (wantInner) triggerClick(leftBtn);
+    if (wantOuter) {
+      setTimeout(() => {
+        if (!isOuterSidebarOpen()) triggerClick(findOuterToggleButton());
+      }, wantInner ? 500 : 0);
+    }
+    if (wantGallery) clickGalleryToggle(false);
+    return { opened: wantInner || wantOuter || wantGallery, galleryShown: wantGallery };
+  }
+
+  // One button: close every open sidebar, or reopen the ones that were closed last.
+  window.__uwlibToggleSidebars = function() {
+    if (!isLibraryContext()) return { skipped: true };
+    if (isOuterSidebarOpen() || isLeftNavigatorOpen() || isGalleryOpen()) {
+      return collapseOnce(true, false);
+    }
+    return reopenSidebars();
+  };
 
   window.__uwlibCollapseSidebars = function(force, toggleGalleryIfClosed) {
     if (force) {

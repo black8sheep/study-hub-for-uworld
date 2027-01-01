@@ -30,7 +30,7 @@ New to Anki? See the [beginner tutorial](https://black8sheep.github.io/study-hub
 - **Single-Window Docked Study Pane (`50% | 65% | Full`)**
   - Docks cleanly inside Anki's main window with persistent login storage (`user_files/browser_profile`).
   - Switch to **`Full`** after finishing flashcards for distraction-free QBank blocks (automatically switches zoom to **`100%`**, and restores your docked zoom when you exit).
-  - One compact top bar: Back (`‹`), Forward (`›`), Reload (`↻`), the current card's QIDs (click to copy), **`AI`**, `50% | 65% | Full`, **`▾`**, **`⋯`** and Hide (`×`).
+  - One compact top bar: Back (`‹`), Forward (`›`), Reload (`↻`), the current card's QIDs (click to copy), `50% | 65% | Full`, **side menus** (closes UWorld's open sidebars, or reopens the ones closed last), **`▾`**, **`⋯`** and Hide (`×`).
   - **`▾`** opens a tools row with search, Create Test, Find Cards, Figures, saved pages and zoom. **`⋯`** lists every tool, plus UWorld Home, side menus, Open in Default Browser and Settings.
 - **Reading & Layout Comfort (No UWorld Images Saved)**
   - Auto-opens Medical Library after sign-in and collapses left/right side menus **only after UWorld finishes loading** (zero flickering).
@@ -40,7 +40,8 @@ New to Anki? See the [beginner tutorial](https://black8sheep.github.io/study-hub
   - Use **`▾`** to look up all visited questions from the block or open the manual QID search dialog.
 - **Ask Gemini: AI Chat Beside Your Cards (Optional)**
   - Highlight text on a card or in UWorld, right-click → **Ask Gemini**, edit your question and send it. Answers stream in as they're written, and you can ask follow-ups.
-  - Open or hide the pane with **`AI`** in UHub's top bar or `Ctrl+Shift+G`. **Layout ▾** offers five positions, and **`⚙`** opens the AI settings.
+  - Switch with the **`UHub | Gemini`** tabs, or press `Ctrl+Shift+G`. Layouts that show both side by side have an **`AI`** button in UHub's top bar instead.
+  - One compact header: pick the **Gemini model**, start a **New Chat**, resize with `50% | 65% | Full`, or choose from five positions in **Layout ▾**. **`⋯`** has the AI settings and anything that doesn't fit in a narrow pane.
   - Press **+ Card** to include the card you're on: only the question before you flip it, or the question and answer after. **Images** stays off until you check it, and applies to that one question.
   - Moving to a different card starts a new chat. Flipping the card keeps it.
   - **+ Lecture Note** condenses the chat into one short sentence, with no bullets, and adds it to the card's **Lecture Notes** field. Anki's Undo removes it. The button needs a note type with that field, such as AnKing.

@@ -57,7 +57,7 @@ BROWSER_PROFILE_DIR = ADDON_DIR / "user_files" / "browser_profile"
 MISSED_QIDS_PATH = ADDON_DIR / "user_files" / "missed_qids.json"
 BUY_ME_A_COFFEE_URL = "https://buymeacoffee.com/sleepblacksheep"
 ANKIWEB_URL = "https://ankiweb.net/shared/info/1774917853"
-ADDON_VERSION = "0.1.23"
+ADDON_VERSION = "0.1.24"
 
 _tracker = MissedSessionTracker(storage_path=MISSED_QIDS_PATH)
 _browser_dock: UWorldBrowserDock | None = None
@@ -160,6 +160,8 @@ def _save_width_ratio(ratio: float) -> None:
     cfg = _get_config()
     cfg["dock_width_ratio"] = round(float(ratio), 2)
     _save_config_quiet(cfg)
+    if _chat is not None:
+        _chat.set_uworld_width(ratio)
 
 
 def _save_learned_library_url(url: str) -> None:
@@ -553,6 +555,7 @@ def _ensure_browser() -> UWorldBrowserDock:
             on_count_cards=_count_matching_cards,
             on_ask_ai=_ask_ai,
             on_toggle_chat=_toggle_chat,
+            on_show_chat=_show_chat_from_uhub,
             on_tools_toggled=lambda is_open: _update_config({"uhub_tools_open": is_open}),
             on_open_convert_set=_open_convert_set_dialog,
             on_save_create_test_defaults=_save_create_test_defaults,
@@ -563,6 +566,7 @@ def _ensure_browser() -> UWorldBrowserDock:
         _browser_dock.visibilityChanged.connect(lambda _visible: _sync_home_buttons_visibility())
         _browser_dock.visibilityChanged.connect(_on_browser_changed)
         _browser_dock.topLevelChanged.connect(_on_browser_changed)
+        _browser_dock.topLevelChanged.connect(_on_browser_docked)
         if _chat is not None:
             _chat.on_browser_created()
         _sync_ai_button()
@@ -726,6 +730,10 @@ def _ensure_chat() -> ChatLayoutManager:
             on_save_note=_save_lecture_note,
             on_open_settings=_open_ai_settings,
             get_model=_gemini_model,
+            on_choose_model=_set_gemini_model,
+            on_show_uhub=_show_uhub_from_chat,
+            on_set_size=_set_chat_size,
+            on_set_full=lambda is_full: _ensure_chat().set_full(is_full),
             on_state_changed=_on_chat_state_changed,
             on_choose_layout=_set_chat_layout,
             on_leave=_leave_chat,
@@ -790,9 +798,42 @@ def _set_chat_layout(layout: str) -> None:
     manager.bring_to_front()
 
 
+def _show_chat_from_uhub() -> None:
+    """Switch from UHub to Gemini, opening it if needed."""
+    if _browser_dock is not None:
+        _browser_dock.exit_full_mode()  # Full mode covers Anki, which would hide the chat.
+    manager = _ensure_chat()
+    manager.panel.set_state(CHAT_OPEN)
+    manager.bring_to_front()
+    mw.activateWindow()
+
+
+def _show_uhub_from_chat() -> None:
+    """Switch from Gemini to UHub, opening it if needed."""
+    _ensure_chat().set_full(False)
+    if not _is_dock_open():
+        _toggle_browser()
+    if _browser_dock is not None:
+        _browser_dock.raise_()
+        _browser_dock.activateWindow()
+
+
+def _set_chat_size(ratio: float) -> None:
+    """Apply a size chosen in Gemini's header. In Right Half, UHub shares that width."""
+    manager = _ensure_chat()
+    manager.set_gemini_size(ratio)
+    if manager.shares_width_with_uhub():
+        if _browser_dock is not None and not _browser_dock.isFloating():
+            _browser_dock.set_dock_ratio(ratio, persist=True)
+        else:
+            _save_width_ratio(ratio)
+
+
 def _leave_chat() -> None:
     """Return the keyboard to the card, or to UWorld if the card is hidden."""
-    if _chat is not None and _chat.cards_hidden() and _browser_dock is not None:
+    if _chat is not None and _chat.is_full:
+        _chat.set_full(False)  # Esc leaves full screen first.
+    elif _chat is not None and _chat.cards_hidden() and _browser_dock is not None:
         _browser_dock.setFocus()
     else:
         mw.web.setFocus()
@@ -806,6 +847,18 @@ def _on_chat_state_changed(height: int, state: str) -> None:
     _sync_ai_button()
     if just_closed:
         _offer_support_prompt_soon()
+
+
+def _on_browser_docked(is_floating: bool) -> None:
+    """Fix UHub's size once it's back from Full or its own window."""
+    if is_floating:
+        return
+
+    def settle() -> None:
+        if _browser_dock is not None and (_chat is None or _chat.uses_uhub_width()):
+            _browser_dock.settle_docked_width()
+
+    QTimer.singleShot(0, settle)
 
 
 def _on_browser_changed(*_args: Any) -> None:
@@ -879,6 +932,15 @@ def _save_layout_on_close() -> None:
 
 def _gemini_model() -> str:
     return str(_get_config().get("gemini_model", DEFAULT_GEMINI_MODEL))
+
+
+def _set_gemini_model(model: str) -> None:
+    """Switch models from the chat pane. An answer already on its way keeps the old one."""
+    _update_config({"gemini_model": model})
+    if _settings_dialog is not None:
+        _settings_dialog.set_gemini_model(model)
+    if _chat is not None:
+        _chat.panel.refresh_model()
 
 
 def _send_to_gemini(
