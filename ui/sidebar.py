@@ -196,8 +196,14 @@ class _UWorldWebEngineView(QWebEngineView if _WEBENGINE_AVAILABLE else object): 
         super().__init__(parent)
         self._on_ask_ai = on_ask_ai
 
+    def _remove_image_actions(self, menu: QMenu) -> None:
+        """Drop the browser's own options for copying or saving images, which are UWorld's."""
+        for name in ("CopyImageToClipboard", "CopyImageUrlToClipboard", "DownloadImageToDisk"):
+            menu.removeAction(self.page().action(getattr(QWebEnginePage.WebAction, name)))
+
     def contextMenuEvent(self, event) -> None:  # type: ignore[override]
         menu = self.createStandardContextMenu()
+        self._remove_image_actions(menu)
         selected = (self.selectedText() or "").strip()
         if selected and self._on_ask_ai is not None:
             ask_action = QAction(menu_label(selected), menu)

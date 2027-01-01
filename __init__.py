@@ -57,7 +57,7 @@ BROWSER_PROFILE_DIR = ADDON_DIR / "user_files" / "browser_profile"
 MISSED_QIDS_PATH = ADDON_DIR / "user_files" / "missed_qids.json"
 BUY_ME_A_COFFEE_URL = "https://buymeacoffee.com/sleepblacksheep"
 ANKIWEB_URL = "https://ankiweb.net/shared/info/1774917853"
-ADDON_VERSION = "0.1.24"
+ADDON_VERSION = "0.1.25"
 
 _tracker = MissedSessionTracker(storage_path=MISSED_QIDS_PATH)
 _browser_dock: UWorldBrowserDock | None = None
